@@ -3,10 +3,10 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Project Path="Common/Common.vcxproj" />
-  <Project Path="DemoClient/DemoClient.vcxproj" />
-  <Project Path="MessageListTests/MessageListTests.vcxproj" />
-  <Project Path="MQClient/MQClient.vcxproj" />
-  <Project Path="MQService/MQService.vcxproj" />
-  <Project Path="SocketTests/SocketTests.vcxproj" />
+  <Project Path="Common/Common.vcxproj" Id="73ad6a37-f9a8-43e1-9ff8-fb5650ad2996" />
+  <Project Path="DemoClient/DemoClient.vcxproj" Id="2308bc3f-b161-4496-8d69-a860cc7eb204" />
+  <Project Path="MessageListTests/MessageListTests.vcxproj" Id="69fbaf23-5a1c-4a5c-9138-f8c2941129e2" />
+  <Project Path="MQClient/MQClient.vcxproj" Id="8bf3f6d9-f9e8-4d29-9a1c-bcf520784561" />
+  <Project Path="MQService/MQService.vcxproj" Id="6d6f9246-4f19-4379-ab9f-4ca5b5c534c7" />
+  <Project Path="SocketTests/SocketTests.vcxproj" Id="2121f5b3-6a02-4284-a474-8f4e3df48548" />
 </Solution>
