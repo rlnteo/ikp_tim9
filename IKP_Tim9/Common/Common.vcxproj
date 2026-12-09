@@ -21,9 +21,11 @@
   <ItemGroup>
     <ClInclude Include="Message.h" />
     <ClInclude Include="MessageList.h" />
+    <ClInclude Include="SocketUtils.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="MessageList.cpp" />
+    <ClCompile Include="SocketUtils.cpp" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>18.0</VCProjectVersion>

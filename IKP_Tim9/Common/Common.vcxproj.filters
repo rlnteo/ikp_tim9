@@ -21,9 +21,15 @@
     <ClInclude Include="MessageList.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="SocketUtils.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="MessageList.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="SocketUtils.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
