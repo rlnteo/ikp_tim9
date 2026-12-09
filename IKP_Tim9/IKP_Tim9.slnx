@@ -1,0 +1,12 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="Common/Common.vcxproj" />
+  <Project Path="DemoClient/DemoClient.vcxproj" />
+  <Project Path="MessageListTests/MessageListTests.vcxproj" />
+  <Project Path="MQClient/MQClient.vcxproj" />
+  <Project Path="MQService/MQService.vcxproj" />
+  <Project Path="SocketTests/SocketTests.vcxproj" />
+</Solution>
