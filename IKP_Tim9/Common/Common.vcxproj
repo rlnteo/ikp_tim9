@@ -21,10 +21,14 @@
   <ItemGroup>
     <ClInclude Include="Message.h" />
     <ClInclude Include="MessageList.h" />
+    <ClInclude Include="MessageQueue.h" />
+    <ClInclude Include="QueueHashMap.h" />
     <ClInclude Include="SocketUtils.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="MessageList.cpp" />
+    <ClCompile Include="MessageQueue.cpp" />
+    <ClCompile Include="QueueHashMap.cpp" />
     <ClCompile Include="SocketUtils.cpp" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
