@@ -24,12 +24,24 @@
     <ClInclude Include="SocketUtils.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="Protocol.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ProtocolIO.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="MessageList.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="SocketUtils.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Protocol.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ProtocolIO.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
