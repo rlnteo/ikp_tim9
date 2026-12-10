@@ -23,12 +23,16 @@
     <ClInclude Include="MessageList.h" />
     <ClInclude Include="MessageQueue.h" />
     <ClInclude Include="QueueHashMap.h" />
+    <ClInclude Include="Protocol.h" />
+    <ClInclude Include="ProtocolIO.h" />
     <ClInclude Include="SocketUtils.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="MessageList.cpp" />
     <ClCompile Include="MessageQueue.cpp" />
     <ClCompile Include="QueueHashMap.cpp" />
+    <ClCompile Include="Protocol.cpp" />
+    <ClCompile Include="ProtocolIO.cpp" />
     <ClCompile Include="SocketUtils.cpp" />
   </ItemGroup>
   <PropertyGroup Label="Globals">

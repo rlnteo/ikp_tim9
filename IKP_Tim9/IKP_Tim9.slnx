@@ -9,5 +9,6 @@
   <Project Path="MQClient/MQClient.vcxproj" Id="8bf3f6d9-f9e8-4d29-9a1c-bcf520784561" />
   <Project Path="MQService/MQService.vcxproj" Id="6d6f9246-4f19-4379-ab9f-4ca5b5c534c7" />
   <Project Path="QueueHashMapTests/QueueHashMapTests.vcxproj" Id="557c3361-c338-427e-a62b-ced61e555c7d" />
+  <Project Path="ProtocolTests/ProtocolTests.vcxproj" Id="4f680e72-b57e-43b5-b7dc-8a3e14b41c56" />
   <Project Path="SocketTests/SocketTests.vcxproj" Id="2121f5b3-6a02-4284-a474-8f4e3df48548" />
 </Solution>
