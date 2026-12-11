@@ -1,0 +1,184 @@
+#include "ClientServer.h"
+#include "../Common/ProtocolIO.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct ClientContext
+{
+    SOCKET socket;
+    QueueManager* manager;
+};
+
+static DWORD WINAPI ClientThread(LPVOID parameter)
+{
+    ClientContext* context =
+        (ClientContext*)parameter;
+
+    SOCKET client = context->socket;
+    QueueManager* manager = context->manager;
+
+    free(context);
+
+    MessageQueue* attachedQueue = nullptr;
+
+    ProtocolHeader request = {};
+
+    if (ReceiveHeader(client, &request) &&
+        request.type == MSG_ATTACH &&
+        request.payloadSize == 0 &&
+        request.sequenceNumber == 0)
+    {
+        AttachResult result = AttachProcess(
+            manager,
+            request.queueName,
+            &attachedQueue
+        );
+
+        ProtocolHeader response = {};
+
+        response.type =
+            result == ATTACH_SUCCESS
+            ? MSG_ATTACH_OK
+            : MSG_ATTACH_ERROR;
+
+        response.sequenceNumber = 0;
+        response.payloadSize = 0;
+
+        strcpy_s(
+            response.queueName,
+            request.queueName
+        );
+
+        bool sent = SendPacket(
+            client,
+            &response,
+            nullptr
+        );
+
+        if (sent && result == ATTACH_SUCCESS)
+        {
+            printf(
+                "Process attached to queue: %s\n",
+                attachedQueue->name
+            );
+
+            ProtocolHeader nextRequest = {};
+
+            // Za sada cekamo odvajanje procesa.
+            // Ostale zahtjeve dodajemo narednog dana.
+
+            ReceiveHeader(client, &nextRequest);
+        }
+    }
+
+    if (attachedQueue != nullptr)
+    {
+        printf(
+            "Process detached from queue: %s\n",
+            attachedQueue->name
+        );
+
+        DetachProcess(attachedQueue);
+    }
+
+    shutdown(client, SD_BOTH);
+    closesocket(client);
+
+    return 0;
+}
+
+SOCKET CreateListeningSocket()
+{
+    SOCKET listenSocket = socket(
+        AF_INET,
+        SOCK_STREAM,
+        IPPROTO_TCP
+    );
+
+    if (listenSocket == INVALID_SOCKET)
+        return INVALID_SOCKET;
+
+    sockaddr_in address = {};
+
+    address.sin_family = AF_INET;
+    address.sin_port = htons(SERVER_PORT);
+
+    address.sin_addr.s_addr =
+        htonl(INADDR_LOOPBACK);
+
+    if (bind(
+        listenSocket,
+        (sockaddr*)&address,
+        sizeof(address)
+    ) == SOCKET_ERROR)
+    {
+        closesocket(listenSocket);
+        return INVALID_SOCKET;
+    }
+
+    if (listen(
+        listenSocket,
+        SOMAXCONN
+    ) == SOCKET_ERROR)
+    {
+        closesocket(listenSocket);
+        return INVALID_SOCKET;
+    }
+
+    return listenSocket;
+}
+
+void RunClientServer(
+    SOCKET listenSocket,
+    QueueManager* manager)
+{
+    printf(
+        "MQService listening on port %hu\n",
+        SERVER_PORT
+    );
+
+    while (true)
+    {
+        SOCKET client = accept(
+            listenSocket,
+            nullptr,
+            nullptr
+        );
+
+        if (client == INVALID_SOCKET)
+            break;
+
+        ClientContext* context =
+            (ClientContext*)malloc(
+                sizeof(ClientContext)
+            );
+
+        if (context == nullptr)
+        {
+            closesocket(client);
+            continue;
+        }
+
+        context->socket = client;
+        context->manager = manager;
+
+        HANDLE thread = CreateThread(
+            nullptr,
+            0,
+            ClientThread,
+            context,
+            0,
+            nullptr
+        );
+
+        if (thread == nullptr)
+        {
+            free(context);
+            closesocket(client);
+            continue;
+        }
+
+        CloseHandle(thread);
+    }
+}
