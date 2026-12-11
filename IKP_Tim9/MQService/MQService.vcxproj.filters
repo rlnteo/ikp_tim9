@@ -18,12 +18,18 @@
     <ClInclude Include="ClientServer.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="QueueManager.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ClientServer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="main.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="QueueManager.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
