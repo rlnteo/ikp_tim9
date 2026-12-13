@@ -1,5 +1,6 @@
 #include "../MQClient/MQClient.h"
 #include <stdio.h>
+#include <string.h>
 
 int main()
 {
@@ -21,9 +22,8 @@ int main()
         return 1;
     }
 
-    printf("Successfully attached to queue: %s\n", queueName);
-
-    printf("Press ENTER to disconnect...\n");
+    printf("Successfully attached to queue: %s\n",
+        queueName);
 
     int c;
 
@@ -31,7 +31,37 @@ int main()
     {
     }
 
-    getchar();
+    char message[1024] = {};
+
+    while (true)
+    {
+        printf("\nEnter message (exit to disconnect): ");
+
+        if (fgets(message, sizeof(message), stdin) == nullptr)
+            break;
+
+        message[strcspn(message, "\n")] = '\0';
+
+        if (strcmp(message, "exit") == 0)
+            break;
+
+        if (strlen(message) == 0)
+        {
+            printf("Message cannot be empty.\n");
+            continue;
+        }
+
+        if (SendMessage(
+            message,
+            (uint32_t)strlen(message)))
+        {
+            printf("Message stored successfully!\n");
+        }
+        else
+        {
+            printf("Message sending failed!\n");
+        }
+    }
 
     Disconnect();
 
