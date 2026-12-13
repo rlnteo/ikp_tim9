@@ -1,4 +1,3 @@
-
 #include "PeerConnection.h"
 #include "PeerSender.h"
 #include "PeerReciever.h"
@@ -60,10 +59,20 @@ SOCKET AcceptPeerConnection(
         nullptr
     );
 
-    if (peerSocket != INVALID_SOCKET)
+    if (peerSocket == INVALID_SOCKET)
+        return INVALID_SOCKET;
+
+    if (!EnableKeepAlive(peerSocket))
     {
-        printf("Peer service connected.\n");
+        printf("Keep-alive configuration failed.\n");
+
+        closesocket(peerSocket);
+
+        return INVALID_SOCKET;
     }
+
+    printf("TCP keep-alive enabled.\n");
+    printf("Peer service connected.\n");
 
     return peerSocket;
 }
@@ -107,6 +116,16 @@ SOCKET ConnectToPeer(
         return INVALID_SOCKET;
     }
 
+    if (!EnableKeepAlive(peerSocket))
+    {
+        printf("Keep-alive configuration failed.\n");
+
+        closesocket(peerSocket);
+
+        return INVALID_SOCKET;
+    }
+
+    printf("TCP keep-alive enabled.\n");
     printf("Connected to peer service.\n");
 
     return peerSocket;
@@ -143,7 +162,8 @@ DWORD WINAPI PeerCommunicationThread(
         receiver == nullptr)
     {
         InterlockedExchange(
-            &context->running, 0);
+            &context->running, 0
+        );
 
         SetEvent(context->sendEvent);
 

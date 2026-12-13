@@ -9,6 +9,8 @@ bool InitializeSockets();
 
 void CleanupSockets();
 
+bool EnableKeepAlive(SOCKET socket);
+
 bool sendAll(
     SOCKET socket,
     const void* data,
