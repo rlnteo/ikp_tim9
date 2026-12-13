@@ -1,10 +1,10 @@
-#include "PeerReciever.h"
+#include "PeerSender.h"
 #include "../Common/ProtocolIO.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-DWORD WINAPI PeerReceiverThread(
+DWORD WINAPI PeerSenderThread(
     LPVOID parameter)
 {
     PeerContext* context =
@@ -37,160 +37,122 @@ DWORD WINAPI PeerReceiverThread(
     while (InterlockedCompareExchange(
         &context->running, 0, 0) != 0)
     {
-        ProtocolHeader header = {};
+        size_t capacity = CollectQueues(
+            context->manager,
+            nullptr,
+            0
+        );
 
-        if (!ReceiveHeader(
-            context->socket,
-            &header))
+        bool sentSomething = false;
+
+        if (capacity > 0)
         {
-            break;
-        }
-
-        // Obrada DATA paketa
-        if (header.type == MSG_DATA)
-        {
-            if (header.payloadSize == 0)
-                break;
-
-            if (!ReceivePayload(
-                context->socket,
-                &header,
-                buffer,
-                PROTOCOL_MAX_PAYLOAD))
-            {
-                break;
-            }
-
-            MessageQueue* queue =
-                GetOrCreateQueue(
-                    context->manager,
-                    header.queueName
+            MessageQueue** queues =
+                (MessageQueue**)calloc(
+                    capacity,
+                    sizeof(MessageQueue*)
                 );
 
-            if (queue == nullptr)
+            if (queues == nullptr)
                 break;
 
-            QueueReceiveResult result =
-                StoreIncomingMessage(
+            size_t count = CollectQueues(
+                context->manager,
+                queues,
+                capacity
+            );
+
+            for (size_t i = 0;
+                i < count && i < capacity;
+                i++)
+            {
+                if (InterlockedCompareExchange(
+                    &context->running, 0, 0) == 0)
+                {
+                    break;
+                }
+
+                MessageQueue* queue = queues[i];
+
+                if (queue == nullptr)
+                    continue;
+
+                uint32_t sequence = 0;
+                uint32_t size = 0;
+
+                if (!CopyOutgoingMessage(
                     queue,
-                    header.sequenceNumber,
+                    &sequence,
                     buffer,
-                    header.payloadSize
-                );
+                    PROTOCOL_MAX_PAYLOAD,
+                    &size))
+                {
+                    continue;
+                }
 
-            if (result == QUEUE_RECEIVE_SUCCESS)
-            {
-                printf(
-                    "Peer DATA received: queue=%s, seq=%u, size=%u\n",
+                ProtocolHeader header = {};
+
+                header.type = MSG_DATA;
+                header.sequenceNumber = sequence;
+                header.payloadSize = size;
+
+                strcpy_s(
                     header.queueName,
-                    header.sequenceNumber,
-                    header.payloadSize
+                    queue->name
                 );
-            }
-            else if (result == QUEUE_RECEIVE_DUPLICATE)
-            {
+
+                EnterCriticalSection(
+                    &context->socketSendLock
+                );
+
+                bool sent = SendPeerPacket(
+                    context,
+                    &header,
+                    buffer
+                );
+
+                if (sent)
+                {
+                    AdvanceOutgoingMessage(
+                        queue,
+                        header.sequenceNumber
+                    );
+                }
+
+                LeaveCriticalSection(
+                    &context->socketSendLock
+                );
+
+                if (!sent)
+                {
+                    InterlockedExchange(
+                        &context->running, 0);
+
+                    break;
+                }
+
+                sentSomething = true;
+
                 printf(
-                    "Duplicate DATA: queue=%s, seq=%u\n",
+                    "Peer DATA sent: queue=%s, seq=%u\n",
                     header.queueName,
-                    header.sequenceNumber
+                    sequence
                 );
             }
-            else
-            {
-                printf(
-                    "Peer DATA rejected: error=%d\n",
-                    (int)result
-                );
 
-                break;
-            }
-
-            // Formiranje kumulativnog ACK-a
-            ProtocolHeader ack = {};
-
-            ack.type = MSG_ACK;
-
-            ack.sequenceNumber =
-                GetLastReceivedSequence(queue);
-
-            ack.payloadSize = 0;
-
-            strcpy_s(
-                ack.queueName,
-                header.queueName
-            );
-
-            if (!SendPeerPacket(
-                context,
-                &ack,
-                nullptr))
-            {
-                break;
-            }
-
-            printf(
-                "Peer ACK sent: queue=%s, seq=%u\n",
-                ack.queueName,
-                ack.sequenceNumber
-            );
+            free(queues);
         }
 
-        // Obrada ACK paketa
-        else if (header.type == MSG_ACK)
+        if (!sentSomething &&
+            InterlockedCompareExchange(
+                &context->running, 0, 0) != 0)
         {
-            if (header.payloadSize != 0 ||
-                header.sequenceNumber == 0)
+            if (WaitForSingleObject(
+                context->sendEvent,
+                INFINITE) != WAIT_OBJECT_0)
             {
                 break;
             }
-
-            MessageQueue* queue =
-                GetExistingQueue(
-                    context->manager,
-                    header.queueName
-                );
-
-            if (queue == nullptr)
-                break;
-
-            EnterCriticalSection(
-                &context->socketSendLock
-            );
-
-            bool acknowledged =
-                AcknowledgeOutgoingMessages(
-                    queue,
-                    header.sequenceNumber
-                );
-
-            LeaveCriticalSection(
-                &context->socketSendLock
-            );
-
-            if (!acknowledged)
-            {
-                printf(
-                    "Invalid ACK: queue=%s, seq=%u\n",
-                    header.queueName,
-                    header.sequenceNumber
-                );
-
-                break;
-            }
-
-            printf(
-                "Peer ACK received: queue=%s, seq=%u\n",
-                header.queueName,
-                header.sequenceNumber
-            );
-
-            SetEvent(context->sendEvent);
-        }
-        else
-        {
-            printf("Unexpected peer packet.\n");
-
-            break;
         }
     }
 
