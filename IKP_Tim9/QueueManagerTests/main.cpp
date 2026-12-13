@@ -1,6 +1,9 @@
+
 #include "../MQService/QueueManager.h"
+#include "../Common/Protocol.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include <thread>
 
 int main()
@@ -132,6 +135,7 @@ int main()
         threadQueue1 != nullptr
         ? threadQueue1 : threadQueue2
     );
+
     // Test 10 - Outgoing messages
 
     MessageQueue* sendQueue = nullptr;
@@ -212,6 +216,7 @@ int main()
     assert(sendQueue->sentMessages.count == 3);
 
     printf("Test 13: Detached process PASSED\n");
+
     // Test 14 - Incoming messages
 
     MessageQueue* incomingQueue =
@@ -285,8 +290,363 @@ int main()
     assert(incomingQueue->receivedMessages.count == 2);
 
     printf("Test 18: Invalid incoming message PASSED\n");
+
+    // Test 19 - Copy and advance outgoing messages
+
+    char buffer[128] = {};
+    uint32_t copiedSequence = 0;
+    uint32_t copiedSize = 0;
+
+    assert(CopyOutgoingMessage(
+        sendQueue,
+        &copiedSequence,
+        buffer,
+        sizeof(buffer),
+        &copiedSize
+    ));
+
+    assert(copiedSequence == 1);
+    assert(copiedSize == 5);
+    assert(memcmp(buffer, "Hello", 5) == 0);
+
+    assert(AdvanceOutgoingMessage(
+        sendQueue, 1
+    ));
+
+    assert(sendQueue->highestSentSequence == 1);
+
+    assert(CopyOutgoingMessage(
+        sendQueue,
+        &copiedSequence,
+        buffer,
+        sizeof(buffer),
+        &copiedSize
+    ));
+
+    assert(copiedSequence == 2);
+    assert(copiedSize == 5);
+    assert(memcmp(buffer, "World", 5) == 0);
+
+    assert(AdvanceOutgoingMessage(
+        sendQueue, 2
+    ));
+
+    assert(sendQueue->highestSentSequence == 2);
+    assert(sendQueue->sentMessages.count == 3);
+
+    printf("Test 19: Copy and advance PASSED\n");
+
+    // Test 20 - Invalid ACK
+
+    assert(!AcknowledgeOutgoingMessages(
+        sendQueue, 0
+    ));
+
+    assert(!AcknowledgeOutgoingMessages(
+        sendQueue, 3
+    ));
+
+    assert(!AcknowledgeOutgoingMessages(
+        sendQueue, 100
+    ));
+
+    assert(sendQueue->sentMessages.count == 3);
+    assert(sendQueue->lastAcknowledgedSequence == 0);
+
+    printf("Test 20: Invalid ACK PASSED\n");
+
+    // Test 21 - Cumulative ACK
+
+    assert(AcknowledgeOutgoingMessages(
+        sendQueue, 2
+    ));
+
+    assert(sendQueue->sentMessages.count == 1);
+    assert(sendQueue->sentMessages.totalBytes == 2);
+
+    assert(sendQueue->sentMessages.head
+        ->sequenceNumber == 3);
+
+    assert(sendQueue->lastAcknowledgedSequence == 2);
+
+    assert(sendQueue->nextToSend ==
+        sendQueue->sentMessages.head);
+
+    printf("Test 21: Cumulative ACK PASSED\n");
+
+    // Test 22 - Duplicate ACK
+
+    assert(AcknowledgeOutgoingMessages(
+        sendQueue, 2
+    ));
+
+    assert(AcknowledgeOutgoingMessages(
+        sendQueue, 1
+    ));
+
+    assert(sendQueue->sentMessages.count == 1);
+    assert(sendQueue->sentMessages.totalBytes == 2);
+    assert(sendQueue->lastAcknowledgedSequence == 2);
+
+    printf("Test 22: Duplicate ACK PASSED\n");
+
+    // Test 23 - Memory released after ACK
+
+    assert(AttachProcess(
+        &manager, "SendQueue", &reattached
+    ) == ATTACH_SUCCESS);
+
+    assert(reattached == sendQueue);
+
+    assert(EnqueueOutgoingMessage(
+        sendQueue, "0123456789", 10, &sequence
+    ) == QUEUE_SEND_SUCCESS);
+
+    assert(sequence == 4);
+    assert(sendQueue->sentMessages.totalBytes == 12);
+
+    assert(EnqueueOutgoingMessage(
+        sendQueue, "X", 1, &sequence
+    ) == QUEUE_SEND_FULL);
+
+    printf("Test 23: Memory released after ACK PASSED\n");
+
+    // Test 24 - Complete acknowledgement
+
+    assert(CopyOutgoingMessage(
+        sendQueue,
+        &copiedSequence,
+        buffer,
+        sizeof(buffer),
+        &copiedSize
+    ));
+
+    assert(copiedSequence == 3);
+
+    assert(AdvanceOutgoingMessage(
+        sendQueue, 3
+    ));
+
+    assert(CopyOutgoingMessage(
+        sendQueue,
+        &copiedSequence,
+        buffer,
+        sizeof(buffer),
+        &copiedSize
+    ));
+
+    assert(copiedSequence == 4);
+
+    assert(AdvanceOutgoingMessage(
+        sendQueue, 4
+    ));
+
+    assert(AcknowledgeOutgoingMessages(
+        sendQueue, 4
+    ));
+
+    assert(sendQueue->sentMessages.count == 0);
+    assert(sendQueue->sentMessages.totalBytes == 0);
+    assert(sendQueue->sentMessages.head == nullptr);
+    assert(sendQueue->sentMessages.tail == nullptr);
+    assert(sendQueue->nextToSend == nullptr);
+    assert(sendQueue->lastAcknowledgedSequence == 4);
+    assert(sendQueue->nextSequenceNumber == 5);
+
+    printf("Test 24: Complete acknowledgement PASSED\n");
+
+    // Test 25 - Last received sequence
+
+    assert(GetLastReceivedSequence(
+        incomingQueue
+    ) == 2);
+
+    assert(StoreIncomingMessage(
+        incomingQueue, 2, "World", 5
+    ) == QUEUE_RECEIVE_DUPLICATE);
+
+    assert(GetLastReceivedSequence(
+        incomingQueue
+    ) == 2);
+
+    printf("Test 25: Last received sequence PASSED\n");
+
+    // Test 26 - Existing queue lookup
+
+    size_t oldCount = manager.map.count;
+
+    assert(GetExistingQueue(
+        &manager, "IncomingQueue"
+    ) == incomingQueue);
+
+    assert(GetExistingQueue(
+        &manager, "NonExistingQueue"
+    ) == nullptr);
+
+    assert(manager.map.count == oldCount);
+
+    printf("Test 26: Existing queue lookup PASSED\n");
+
+    // Test 27 - Local process acknowledgement
+
+    MessageQueue* attachedIncoming = nullptr;
+
+    assert(AttachProcess(
+        &manager,
+        "IncomingQueue",
+        &attachedIncoming
+    ) == ATTACH_SUCCESS);
+
+    assert(attachedIncoming == incomingQueue);
+
+    assert(CopyIncomingMessage(
+        incomingQueue,
+        &copiedSequence,
+        buffer,
+        sizeof(buffer),
+        &copiedSize
+    ));
+
+    assert(copiedSequence == 1);
+    assert(copiedSize == 5);
+    assert(memcmp(buffer, "Hello", 5) == 0);
+
+    assert(!AcknowledgeIncomingMessage(
+        incomingQueue, 2
+    ));
+
+    assert(AcknowledgeIncomingMessage(
+        incomingQueue, 1
+    ));
+
+    assert(incomingQueue->receivedMessages.count == 1);
+    assert(incomingQueue->receivedMessages.totalBytes == 5);
+
+    assert(CopyIncomingMessage(
+        incomingQueue,
+        &copiedSequence,
+        buffer,
+        sizeof(buffer),
+        &copiedSize
+    ));
+
+    assert(copiedSequence == 2);
+    assert(memcmp(buffer, "World", 5) == 0);
+
+    assert(AcknowledgeIncomingMessage(
+        incomingQueue, 2
+    ));
+
+    assert(incomingQueue->receivedMessages.count == 0);
+
+    assert(GetLastReceivedSequence(
+        incomingQueue
+    ) == 2);
+
+    assert(StoreIncomingMessage(
+        incomingQueue, 1, "Hello", 5
+    ) == QUEUE_RECEIVE_DUPLICATE);
+
+    assert(incomingQueue->receivedMessages.count == 0);
+
+    printf("Test 27: Local process ACK PASSED\n");
+
+    // Test 28 - Sliding window
+
+    MessageQueue* windowQueue = nullptr;
+
+    assert(AttachProcess(
+        &manager,
+        "WindowQueue",
+        &windowQueue
+    ) == ATTACH_SUCCESS);
+
+    for (uint32_t i = 1;
+        i <= PROTOCOL_WINDOW_SIZE + 1;
+        i++)
+    {
+        assert(EnqueueOutgoingMessage(
+            windowQueue,
+            "X",
+            1,
+            &sequence
+        ) == QUEUE_SEND_SUCCESS);
+
+        assert(sequence == i);
+    }
+
+    for (uint32_t i = 1;
+        i <= PROTOCOL_WINDOW_SIZE;
+        i++)
+    {
+        assert(CopyOutgoingMessage(
+            windowQueue,
+            &copiedSequence,
+            buffer,
+            sizeof(buffer),
+            &copiedSize
+        ));
+
+        assert(copiedSequence == i);
+
+        assert(AdvanceOutgoingMessage(
+            windowQueue, i
+        ));
+    }
+
+    // Window is full
+
+    assert(!CopyOutgoingMessage(
+        windowQueue,
+        &copiedSequence,
+        buffer,
+        sizeof(buffer),
+        &copiedSize
+    ));
+
+    assert(windowQueue->sentMessages.count ==
+        PROTOCOL_WINDOW_SIZE + 1);
+
+    // ACK opens space in the window
+
+    assert(AcknowledgeOutgoingMessages(
+        windowQueue,
+        PROTOCOL_WINDOW_SIZE
+    ));
+
+    assert(windowQueue->sentMessages.count == 1);
+
+    assert(CopyOutgoingMessage(
+        windowQueue,
+        &copiedSequence,
+        buffer,
+        sizeof(buffer),
+        &copiedSize
+    ));
+
+    assert(copiedSequence ==
+        PROTOCOL_WINDOW_SIZE + 1);
+
+    assert(AdvanceOutgoingMessage(
+        windowQueue,
+        copiedSequence
+    ));
+
+    assert(AcknowledgeOutgoingMessages(
+        windowQueue,
+        copiedSequence
+    ));
+
+    assert(windowQueue->sentMessages.count == 0);
+    assert(windowQueue->sentMessages.totalBytes == 0);
+
+    printf("Test 28: Sliding window PASSED\n");
+
+    // Test 29 - Cleanup
+
     ClearQueueManager(&manager);
-    printf("Test 19: Cleanup PASSED\n");
+
+    printf("Test 29: Cleanup PASSED\n");
 
     printf("\nALL QUEUE MANAGER TESTS PASSED!\n");
 
