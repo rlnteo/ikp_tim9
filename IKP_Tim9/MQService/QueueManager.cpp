@@ -1,3 +1,4 @@
+
 #include "QueueManager.h"
 #include <string.h>
 #include "../Common/Protocol.h"
@@ -173,6 +174,7 @@ QueueSendResult EnqueueOutgoingMessage(
 
     return result;
 }
+
 QueueReceiveResult StoreIncomingMessage(
     MessageQueue* queue,
     uint32_t sequenceNumber,
@@ -220,6 +222,7 @@ QueueReceiveResult StoreIncomingMessage(
 
     return result;
 }
+
 bool CopyOutgoingMessage(
     MessageQueue* queue,
     uint32_t* sequenceNumber,
@@ -268,6 +271,7 @@ bool CopyOutgoingMessage(
 
     return success;
 }
+
 bool AdvanceOutgoingMessage(
     MessageQueue* queue,
     uint32_t sequenceNumber)
@@ -283,6 +287,13 @@ bool AdvanceOutgoingMessage(
         queue->nextToSend->sequenceNumber ==
         sequenceNumber)
     {
+        if (sequenceNumber >
+            queue->highestSentSequence)
+        {
+            queue->highestSentSequence =
+                sequenceNumber;
+        }
+
         queue->nextToSend =
             queue->nextToSend->next;
 
@@ -330,6 +341,7 @@ size_t CollectQueues(
 
     return count;
 }
+
 bool CopyIncomingMessage(
     MessageQueue* queue,
     uint32_t* sequenceNumber,
@@ -350,7 +362,8 @@ bool CopyIncomingMessage(
 
     EnterCriticalSection(&queue->lock);
 
-    Message* message = queue->receivedMessages.head;
+    Message* message =
+        queue->receivedMessages.head;
 
     bool success = false;
 
@@ -374,6 +387,7 @@ bool CopyIncomingMessage(
 
     return success;
 }
+
 bool AcknowledgeIncomingMessage(
     MessageQueue* queue,
     uint32_t sequenceNumber)
@@ -403,4 +417,84 @@ bool AcknowledgeIncomingMessage(
     LeaveCriticalSection(&queue->lock);
 
     return success;
+}
+
+bool AcknowledgeOutgoingMessages(
+    MessageQueue* queue,
+    uint32_t sequenceNumber)
+{
+    if (queue == nullptr ||
+        sequenceNumber == 0)
+    {
+        return false;
+    }
+
+    EnterCriticalSection(&queue->lock);
+
+    bool success = false;
+
+    if (sequenceNumber <=
+        queue->lastAcknowledgedSequence)
+    {
+        success = true;
+    }
+    else if (sequenceNumber <=
+        queue->highestSentSequence)
+    {
+        while (queue->nextToSend != nullptr &&
+            queue->nextToSend->sequenceNumber
+            <= sequenceNumber)
+        {
+            queue->nextToSend =
+                queue->nextToSend->next;
+        }
+
+        RemoveAcknowledged(
+            &queue->sentMessages,
+            sequenceNumber
+        );
+
+        queue->lastAcknowledgedSequence =
+            sequenceNumber;
+
+        success = true;
+    }
+
+    LeaveCriticalSection(&queue->lock);
+
+    return success;
+}
+uint32_t GetLastReceivedSequence(
+    MessageQueue* queue)
+{
+    if (queue == nullptr)
+        return 0;
+
+    EnterCriticalSection(&queue->lock);
+
+    uint32_t sequence =
+        queue->nextExpectedSequence - 1;
+
+    LeaveCriticalSection(&queue->lock);
+
+    return sequence;
+}
+MessageQueue* GetExistingQueue(
+    QueueManager* manager,
+    const char* queueName)
+{
+    if (manager == nullptr ||
+        !IsValidQueueName(queueName))
+    {
+        return nullptr;
+    }
+
+    EnterCriticalSection(&manager->lock);
+
+    MessageQueue* queue =
+        FindQueue(&manager->map, queueName);
+
+    LeaveCriticalSection(&manager->lock);
+
+    return queue;
 }

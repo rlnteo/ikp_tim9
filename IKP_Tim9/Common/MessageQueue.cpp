@@ -42,6 +42,7 @@ bool InitQueue(
     queue->nextSequenceNumber = 1;
     queue->nextExpectedSequence = 1;
     queue->lastAcknowledgedSequence = 0;
+    queue->highestSentSequence = 0;
 
     queue->nextToSend = nullptr;
 
