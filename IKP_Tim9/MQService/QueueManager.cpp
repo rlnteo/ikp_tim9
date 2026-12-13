@@ -1,4 +1,6 @@
 #include "QueueManager.h"
+#include <string.h>
+#include "../Common/Protocol.h"
 
 bool InitQueueManager(
     QueueManager* manager,
@@ -216,4 +218,114 @@ QueueReceiveResult StoreIncomingMessage(
     LeaveCriticalSection(&queue->lock);
 
     return result;
+}
+bool CopyOutgoingMessage(
+    MessageQueue* queue,
+    uint32_t* sequenceNumber,
+    void* buffer,
+    uint32_t bufferCapacity,
+    uint32_t* messageSize)
+{
+    if (queue == nullptr ||
+        sequenceNumber == nullptr ||
+        buffer == nullptr ||
+        messageSize == nullptr)
+    {
+        return false;
+    }
+
+    *sequenceNumber = 0;
+    *messageSize = 0;
+
+    EnterCriticalSection(&queue->lock);
+
+    Message* message = queue->nextToSend;
+
+    bool success = false;
+
+    if (message != nullptr &&
+        message->size <= bufferCapacity &&
+        message->sequenceNumber >
+        queue->lastAcknowledgedSequence &&
+        message->sequenceNumber -
+        queue->lastAcknowledgedSequence
+        <= PROTOCOL_WINDOW_SIZE)
+    {
+        memcpy(
+            buffer,
+            message->data,
+            message->size
+        );
+
+        *sequenceNumber = message->sequenceNumber;
+        *messageSize = message->size;
+
+        success = true;
+    }
+
+    LeaveCriticalSection(&queue->lock);
+
+    return success;
+}
+bool AdvanceOutgoingMessage(
+    MessageQueue* queue,
+    uint32_t sequenceNumber)
+{
+    if (queue == nullptr)
+        return false;
+
+    EnterCriticalSection(&queue->lock);
+
+    bool success = false;
+
+    if (queue->nextToSend != nullptr &&
+        queue->nextToSend->sequenceNumber ==
+        sequenceNumber)
+    {
+        queue->nextToSend =
+            queue->nextToSend->next;
+
+        success = true;
+    }
+
+    LeaveCriticalSection(&queue->lock);
+
+    return success;
+}
+
+size_t CollectQueues(
+    QueueManager* manager,
+    MessageQueue** queues,
+    size_t capacity)
+{
+    if (manager == nullptr)
+        return 0;
+
+    EnterCriticalSection(&manager->lock);
+
+    size_t count = 0;
+
+    for (size_t i = 0;
+        i < HASH_BUCKET_COUNT; i++)
+    {
+        QueueNode* node =
+            manager->map.buckets[i];
+
+        while (node != nullptr)
+        {
+            if (queues != nullptr &&
+                count < capacity)
+            {
+                queues[count] = &node->queue;
+            }
+
+            count++;
+
+            node = node->next;
+        }
+    }
+
+    LeaveCriticalSection(&manager->lock);
+
+    return count;
 }

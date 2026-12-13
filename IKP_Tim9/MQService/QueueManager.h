@@ -66,3 +66,20 @@ QueueReceiveResult StoreIncomingMessage(
     const void* data,
     uint32_t size
 );
+bool CopyOutgoingMessage(
+    MessageQueue* queue,
+    uint32_t* sequenceNumber,
+    void* buffer,
+    uint32_t bufferCapacity,
+    uint32_t* messageSize
+);
+bool AdvanceOutgoingMessage(
+    MessageQueue* queue,
+    uint32_t sequenceNumber
+);
+
+size_t CollectQueues(
+    QueueManager* manager,
+    MessageQueue** queues,
+    size_t capacity
+);
