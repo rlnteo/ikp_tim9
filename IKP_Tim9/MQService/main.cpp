@@ -106,6 +106,10 @@ int main()
     context.running = 1;
     context.sendEvent = manager.sendEvent;
 
+    InitializeCriticalSection(
+        &context.socketSendLock
+    );
+
     HANDLE peerThread = CreateThread(
         nullptr,
         0,

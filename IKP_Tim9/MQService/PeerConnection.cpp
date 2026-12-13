@@ -1,6 +1,7 @@
 #include "PeerConnection.h"
 #include "PeerSender.h"
 #include "PeerReciever.h"
+#include "../Common/ProtocolIO.h"
 #include <stdio.h>
 
 SOCKET CreatePeerListener(
@@ -163,4 +164,38 @@ DWORD WINAPI PeerCommunicationThread(
     printf("Peer connection closed.\n");
 
     return 0;
+}
+
+bool SendPeerPacket(
+    PeerContext* context,
+    const ProtocolHeader* header,
+    const void* payload)
+{
+    if (context == nullptr ||
+        header == nullptr)
+    {
+        return false;
+    }
+
+    EnterCriticalSection(
+        &context->socketSendLock
+    );
+
+    bool success = false;
+
+    if (InterlockedCompareExchange(
+        &context->running, 0, 0) != 0)
+    {
+        success = SendPacket(
+            context->socket,
+            header,
+            payload
+        );
+    }
+
+    LeaveCriticalSection(
+        &context->socketSendLock
+    );
+
+    return success;
 }
