@@ -141,6 +141,7 @@
   <ItemGroup>
     <ClInclude Include="ClientServer.h" />
     <ClInclude Include="PeerConnection.h" />
+    <ClInclude Include="PeerReciever.h" />
     <ClInclude Include="PeerSender.h" />
     <ClInclude Include="QueueManager.h" />
   </ItemGroup>
@@ -148,6 +149,7 @@
     <ClCompile Include="ClientServer.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="PeerConnection.cpp" />
+    <ClCompile Include="PeerReciever.cpp" />
     <ClCompile Include="PeerSender.cpp" />
     <ClCompile Include="QueueManager.cpp" />
   </ItemGroup>
