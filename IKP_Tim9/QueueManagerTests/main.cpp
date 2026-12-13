@@ -644,11 +644,207 @@ int main()
 
     // Test 29 - Cleanup
 
+    // Test 30 - Reset unacknowledged messages
+
+    MessageQueue* resetQueue = nullptr;
+
+    assert(AttachProcess(
+        &manager,
+        "ResetQueue",
+        &resetQueue
+    ) == ATTACH_SUCCESS);
+
+    for (uint32_t i = 1; i <= 3; i++)
+    {
+        assert(EnqueueOutgoingMessage(
+            resetQueue,
+            "Test",
+            4,
+            &sequence
+        ) == QUEUE_SEND_SUCCESS);
+
+        assert(sequence == i);
+    }
+
+    // Simulacija slanja tri poruke
+
+    for (uint32_t i = 1; i <= 3; i++)
+    {
+        assert(CopyOutgoingMessage(
+            resetQueue,
+            &copiedSequence,
+            buffer,
+            sizeof(buffer),
+            &copiedSize
+        ));
+
+        assert(copiedSequence == i);
+
+        assert(AdvanceOutgoingMessage(
+            resetQueue, i
+        ));
+    }
+
+    // Samo prva poruka je potvrdjena
+
+    assert(AcknowledgeOutgoingMessages(
+        resetQueue, 1
+    ));
+
+    assert(resetQueue->sentMessages.count == 2);
+    assert(resetQueue->sentMessages.totalBytes == 8);
+    assert(resetQueue->nextToSend == nullptr);
+
+    ResetOutgoingMessages(&manager);
+
+    assert(resetQueue->nextToSend ==
+        resetQueue->sentMessages.head);
+
+    assert(resetQueue->nextToSend
+        ->sequenceNumber == 2);
+
+    assert(resetQueue->lastAcknowledgedSequence == 1);
+    assert(resetQueue->highestSentSequence == 3);
+    assert(resetQueue->nextSequenceNumber == 4);
+
+    assert(resetQueue->sentMessages.count == 2);
+    assert(resetQueue->sentMessages.totalBytes == 8);
+
+    printf("Test 30: Reset outgoing messages PASSED\n");
+
+    // Test 31 - Retransmission
+
+    for (uint32_t i = 2; i <= 3; i++)
+    {
+        assert(CopyOutgoingMessage(
+            resetQueue,
+            &copiedSequence,
+            buffer,
+            sizeof(buffer),
+            &copiedSize
+        ));
+
+        assert(copiedSequence == i);
+        assert(copiedSize == 4);
+        assert(memcmp(buffer, "Test", 4) == 0);
+
+        assert(AdvanceOutgoingMessage(
+            resetQueue, i
+        ));
+    }
+
+    assert(AcknowledgeOutgoingMessages(
+        resetQueue, 3
+    ));
+
+    assert(resetQueue->sentMessages.count == 0);
+    assert(resetQueue->sentMessages.totalBytes == 0);
+    assert(resetQueue->nextToSend == nullptr);
+
+    printf("Test 31: Retransmission PASSED\n");
+
+    // Test 32 - Lost ACK and duplicate prevention
+
+    MessageQueue* ackSender = nullptr;
+
+    assert(AttachProcess(
+        &manager,
+        "AckSender",
+        &ackSender
+    ) == ATTACH_SUCCESS);
+
+    MessageQueue* ackReceiver =
+        GetOrCreateQueue(
+            &manager,
+            "AckReceiver"
+        );
+
+    assert(ackReceiver != nullptr);
+
+    assert(EnqueueOutgoingMessage(
+        ackSender,
+        "LostACK",
+        7,
+        &sequence
+    ) == QUEUE_SEND_SUCCESS);
+
+    assert(CopyOutgoingMessage(
+        ackSender,
+        &copiedSequence,
+        buffer,
+        sizeof(buffer),
+        &copiedSize
+    ));
+
+    assert(AdvanceOutgoingMessage(
+        ackSender,
+        copiedSequence
+    ));
+
+    // Prijem poruke, ali bez ACK-a
+
+    assert(StoreIncomingMessage(
+        ackReceiver,
+        copiedSequence,
+        buffer,
+        copiedSize
+    ) == QUEUE_RECEIVE_SUCCESS);
+
+    assert(ackReceiver->receivedMessages.count == 1);
+    assert(ackSender->sentMessages.count == 1);
+
+    // Simulacija ponovnog povezivanja
+
+    ResetOutgoingMessages(&manager);
+
+    assert(CopyOutgoingMessage(
+        ackSender,
+        &copiedSequence,
+        buffer,
+        sizeof(buffer),
+        &copiedSize
+    ));
+
+    assert(copiedSequence == 1);
+
+    assert(AdvanceOutgoingMessage(
+        ackSender,
+        copiedSequence
+    ));
+
+    // Ponovljena poruka ne smije biti dodata
+
+    assert(StoreIncomingMessage(
+        ackReceiver,
+        copiedSequence,
+        buffer,
+        copiedSize
+    ) == QUEUE_RECEIVE_DUPLICATE);
+
+    assert(ackReceiver->receivedMessages.count == 1);
+    assert(ackReceiver->receivedMessages.totalBytes == 7);
+
+    uint32_t recoveredAck =
+        GetLastReceivedSequence(ackReceiver);
+
+    assert(recoveredAck == 1);
+
+    assert(AcknowledgeOutgoingMessages(
+        ackSender,
+        recoveredAck
+    ));
+
+    assert(ackSender->sentMessages.count == 0);
+    assert(ackSender->sentMessages.totalBytes == 0);
+
+    printf("Test 31: Lost ACK recovery PASSED\n");
+
     ClearQueueManager(&manager);
 
-    printf("Test 29: Cleanup PASSED\n");
+    printf("Test 32: Cleanup PASSED\n");
 
     printf("\nALL QUEUE MANAGER TESTS PASSED!\n");
 
     return 0;
 }
+    
