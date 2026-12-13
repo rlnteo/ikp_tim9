@@ -91,3 +91,7 @@ bool CopyIncomingMessage(
     uint32_t bufferCapacity,
     uint32_t* messageSize
 );
+bool AcknowledgeIncomingMessage(
+    MessageQueue* queue,
+    uint32_t sequenceNumber
+);

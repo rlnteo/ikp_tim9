@@ -374,3 +374,33 @@ bool CopyIncomingMessage(
 
     return success;
 }
+bool AcknowledgeIncomingMessage(
+    MessageQueue* queue,
+    uint32_t sequenceNumber)
+{
+    if (queue == nullptr ||
+        sequenceNumber == 0)
+    {
+        return false;
+    }
+
+    EnterCriticalSection(&queue->lock);
+
+    bool success = false;
+
+    Message* message =
+        queue->receivedMessages.head;
+
+    if (queue->processAttached &&
+        message != nullptr &&
+        message->sequenceNumber == sequenceNumber)
+    {
+        success = RemoveFirst(
+            &queue->receivedMessages
+        );
+    }
+
+    LeaveCriticalSection(&queue->lock);
+
+    return success;
+}
