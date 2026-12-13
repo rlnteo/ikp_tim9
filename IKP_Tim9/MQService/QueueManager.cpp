@@ -12,6 +12,7 @@ bool InitQueueManager(
     InitHashMap(&manager->map);
 
     manager->memoryLimit = memoryLimit;
+    manager->sendEvent = nullptr;
 
     InitializeCriticalSection(&manager->lock);
 

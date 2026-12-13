@@ -133,6 +133,10 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
 
                 if (sendResult == QUEUE_SEND_SUCCESS)
                 {
+                    if (manager->sendEvent != nullptr)
+                    {
+                        SetEvent(manager->sendEvent);
+                    }
                     printf(
                         "Message stored: queue=%s, seq=%u, size=%u\n",
                         attachedQueue->name,

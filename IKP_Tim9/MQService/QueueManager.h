@@ -15,6 +15,7 @@ struct QueueManager
     QueueHashMap map;
     CRITICAL_SECTION lock;
     size_t memoryLimit;
+    HANDLE sendEvent;
 };
 
 bool InitQueueManager(
