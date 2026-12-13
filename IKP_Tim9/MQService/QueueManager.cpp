@@ -329,3 +329,47 @@ size_t CollectQueues(
 
     return count;
 }
+bool CopyIncomingMessage(
+    MessageQueue* queue,
+    uint32_t* sequenceNumber,
+    void* buffer,
+    uint32_t bufferCapacity,
+    uint32_t* messageSize)
+{
+    if (queue == nullptr ||
+        sequenceNumber == nullptr ||
+        buffer == nullptr ||
+        messageSize == nullptr)
+    {
+        return false;
+    }
+
+    *sequenceNumber = 0;
+    *messageSize = 0;
+
+    EnterCriticalSection(&queue->lock);
+
+    Message* message = queue->receivedMessages.head;
+
+    bool success = false;
+
+    if (queue->processAttached &&
+        message != nullptr &&
+        message->size <= bufferCapacity)
+    {
+        memcpy(
+            buffer,
+            message->data,
+            message->size
+        );
+
+        *sequenceNumber = message->sequenceNumber;
+        *messageSize = message->size;
+
+        success = true;
+    }
+
+    LeaveCriticalSection(&queue->lock);
+
+    return success;
+}

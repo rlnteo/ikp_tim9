@@ -83,3 +83,10 @@ size_t CollectQueues(
     MessageQueue** queues,
     size_t capacity
 );
+bool CopyIncomingMessage(
+    MessageQueue* queue,
+    uint32_t* sequenceNumber,
+    void* buffer,
+    uint32_t bufferCapacity,
+    uint32_t* messageSize
+);
