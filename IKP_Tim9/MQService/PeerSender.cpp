@@ -137,7 +137,7 @@ DWORD WINAPI PeerSenderThread(
 
     InterlockedExchange(
         &context->running, 0);
-
+    SetEvent(context->sendEvent);
     shutdown(context->socket, SD_BOTH);
 
     free(buffer);

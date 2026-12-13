@@ -25,3 +25,7 @@ struct PeerContext
     volatile LONG running;
     HANDLE sendEvent;
 };
+
+DWORD WINAPI PeerCommunicationThread(
+    LPVOID parameter
+);

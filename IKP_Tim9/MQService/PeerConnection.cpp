@@ -1,4 +1,6 @@
 #include "PeerConnection.h"
+#include "PeerSender.h"
+#include "PeerReciever.h"
 #include <stdio.h>
 
 SOCKET CreatePeerListener(
@@ -104,4 +106,61 @@ SOCKET ConnectToPeer(
     printf("Connected to peer service.\n");
 
     return peerSocket;
+}
+
+DWORD WINAPI PeerCommunicationThread(
+    LPVOID parameter)
+{
+    PeerContext* context =
+        (PeerContext*)parameter;
+
+    if (context == nullptr)
+        return 1;
+
+    HANDLE sender = CreateThread(
+        nullptr,
+        0,
+        PeerSenderThread,
+        context,
+        0,
+        nullptr
+    );
+
+    HANDLE receiver = CreateThread(
+        nullptr,
+        0,
+        PeerReceiverThread,
+        context,
+        0,
+        nullptr
+    );
+
+    if (sender == nullptr ||
+        receiver == nullptr)
+    {
+        InterlockedExchange(
+            &context->running, 0);
+
+        SetEvent(context->sendEvent);
+
+        shutdown(context->socket, SD_BOTH);
+    }
+
+    if (sender != nullptr)
+    {
+        WaitForSingleObject(sender, INFINITE);
+        CloseHandle(sender);
+    }
+
+    if (receiver != nullptr)
+    {
+        WaitForSingleObject(receiver, INFINITE);
+        CloseHandle(receiver);
+    }
+
+    closesocket(context->socket);
+
+    printf("Peer connection closed.\n");
+
+    return 0;
 }
