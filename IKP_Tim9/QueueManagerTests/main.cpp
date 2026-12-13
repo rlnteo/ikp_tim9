@@ -212,8 +212,81 @@ int main()
     assert(sendQueue->sentMessages.count == 3);
 
     printf("Test 13: Detached process PASSED\n");
+    // Test 14 - Incoming messages
+
+    MessageQueue* incomingQueue =
+        GetOrCreateQueue(&manager, "IncomingQueue");
+
+    assert(incomingQueue != nullptr);
+    assert(!incomingQueue->processAttached);
+
+    assert(StoreIncomingMessage(
+        incomingQueue, 1, "Hello", 5
+    ) == QUEUE_RECEIVE_SUCCESS);
+
+    assert(incomingQueue->receivedMessages.count == 1);
+    assert(incomingQueue->nextExpectedSequence == 2);
+
+    printf("Test 14: Incoming messages PASSED\n");
+
+    // Test 15 - Duplicate message
+
+    assert(StoreIncomingMessage(
+        incomingQueue, 1, "Hello", 5
+    ) == QUEUE_RECEIVE_DUPLICATE);
+
+    assert(incomingQueue->receivedMessages.count == 1);
+    assert(incomingQueue->nextExpectedSequence == 2);
+
+    printf("Test 15: Duplicate message PASSED\n");
+
+    // Test 16 - Out of order message
+
+    assert(StoreIncomingMessage(
+        incomingQueue, 3, "Third", 5
+    ) == QUEUE_RECEIVE_OUT_OF_ORDER);
+
+    assert(incomingQueue->receivedMessages.count == 1);
+    assert(incomingQueue->nextExpectedSequence == 2);
+
+    printf("Test 16: Out of order message PASSED\n");
+
+    // Test 17 - Correct message order
+
+    assert(StoreIncomingMessage(
+        incomingQueue, 2, "World", 5
+    ) == QUEUE_RECEIVE_SUCCESS);
+
+    assert(incomingQueue->receivedMessages.count == 2);
+    assert(incomingQueue->nextExpectedSequence == 3);
+
+    assert(incomingQueue->receivedMessages.head
+        ->sequenceNumber == 1);
+
+    assert(incomingQueue->receivedMessages.tail
+        ->sequenceNumber == 2);
+
+    printf("Test 17: Correct message order PASSED\n");
+
+    // Test 18 - Invalid incoming message
+
+    assert(StoreIncomingMessage(
+        incomingQueue, 0, "Hello", 5
+    ) == QUEUE_RECEIVE_INVALID);
+
+    assert(StoreIncomingMessage(
+        incomingQueue, 3, nullptr, 5
+    ) == QUEUE_RECEIVE_INVALID);
+
+    assert(StoreIncomingMessage(
+        incomingQueue, 3, "Hello", 0
+    ) == QUEUE_RECEIVE_INVALID);
+
+    assert(incomingQueue->receivedMessages.count == 2);
+
+    printf("Test 18: Invalid incoming message PASSED\n");
     ClearQueueManager(&manager);
-    printf("Test 14: Cleanup PASSED\n");
+    printf("Test 19: Cleanup PASSED\n");
 
     printf("\nALL QUEUE MANAGER TESTS PASSED!\n");
 

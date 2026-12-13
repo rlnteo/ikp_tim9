@@ -133,18 +133,7 @@ QueueSendResult EnqueueOutgoingMessage(
     {
         result = QUEUE_SEND_NOT_ATTACHED;
     }
-    else if (
-        queue->sentMessages.totalBytes >
-        queue->memoryLimit ||
-
-        queue->receivedMessages.totalBytes >
-        queue->memoryLimit -
-        queue->sentMessages.totalBytes ||
-
-        size >
-        queue->memoryLimit -
-        queue->sentMessages.totalBytes -
-        queue->receivedMessages.totalBytes)
+    else if (IsQueueFull(queue, size))
     {
         result = QUEUE_SEND_FULL;
     }
@@ -174,6 +163,53 @@ QueueSendResult EnqueueOutgoingMessage(
             *sequenceNumber = sequence;
 
             result = QUEUE_SEND_SUCCESS;
+        }
+    }
+
+    LeaveCriticalSection(&queue->lock);
+
+    return result;
+}
+QueueReceiveResult StoreIncomingMessage(
+    MessageQueue* queue,
+    uint32_t sequenceNumber,
+    const void* data,
+    uint32_t size)
+{
+    if (queue == nullptr ||
+        data == nullptr ||
+        size == 0 ||
+        size > MAX_MESSAGE_SIZE ||
+        sequenceNumber == 0 ||
+        sequenceNumber == UINT32_MAX)
+    {
+        return QUEUE_RECEIVE_INVALID;
+    }
+
+    EnterCriticalSection(&queue->lock);
+
+    QueueReceiveResult result =
+        QUEUE_RECEIVE_FAILED;
+
+    if (sequenceNumber < queue->nextExpectedSequence)
+    {
+        result = QUEUE_RECEIVE_DUPLICATE;
+    }
+    else if (sequenceNumber > queue->nextExpectedSequence)
+    {
+        result = QUEUE_RECEIVE_OUT_OF_ORDER;
+    }
+    else
+    {
+        if (AppendMessage(
+            &queue->receivedMessages,
+            sequenceNumber,
+            data,
+            size))
+        {
+            queue->nextExpectedSequence++;
+
+            result = QUEUE_RECEIVE_SUCCESS;
         }
     }
 
