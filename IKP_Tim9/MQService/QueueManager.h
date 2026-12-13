@@ -36,3 +36,18 @@ AttachResult AttachProcess(
 void DetachProcess(MessageQueue* queue);
 
 void ClearQueueManager(QueueManager* manager);
+enum QueueSendResult
+{
+    QUEUE_SEND_SUCCESS,
+    QUEUE_SEND_INVALID_MESSAGE,
+    QUEUE_SEND_NOT_ATTACHED,
+    QUEUE_SEND_FULL,
+    QUEUE_SEND_FAILED
+};
+
+QueueSendResult EnqueueOutgoingMessage(
+    MessageQueue* queue,
+    const void* data,
+    uint32_t size,
+    uint32_t* sequenceNumber
+);

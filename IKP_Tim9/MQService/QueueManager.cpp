@@ -106,3 +106,78 @@ void ClearQueueManager(QueueManager* manager)
 
     DeleteCriticalSection(&manager->lock);
 }
+
+QueueSendResult EnqueueOutgoingMessage(
+    MessageQueue* queue,
+    const void* data,
+    uint32_t size,
+    uint32_t* sequenceNumber)
+{
+    if (sequenceNumber != nullptr)
+        *sequenceNumber = 0;
+
+    if (queue == nullptr ||
+        data == nullptr ||
+        sequenceNumber == nullptr ||
+        size == 0 ||
+        size > MAX_MESSAGE_SIZE)
+    {
+        return QUEUE_SEND_INVALID_MESSAGE;
+    }
+
+    EnterCriticalSection(&queue->lock);
+
+    QueueSendResult result = QUEUE_SEND_FAILED;
+
+    if (!queue->processAttached)
+    {
+        result = QUEUE_SEND_NOT_ATTACHED;
+    }
+    else if (
+        queue->sentMessages.totalBytes >
+        queue->memoryLimit ||
+
+        queue->receivedMessages.totalBytes >
+        queue->memoryLimit -
+        queue->sentMessages.totalBytes ||
+
+        size >
+        queue->memoryLimit -
+        queue->sentMessages.totalBytes -
+        queue->receivedMessages.totalBytes)
+    {
+        result = QUEUE_SEND_FULL;
+    }
+    else if (queue->nextSequenceNumber == UINT32_MAX)
+    {
+        result = QUEUE_SEND_FAILED;
+    }
+    else
+    {
+        uint32_t sequence =
+            queue->nextSequenceNumber;
+
+        if (AppendMessage(
+            &queue->sentMessages,
+            sequence,
+            data,
+            size))
+        {
+            queue->nextSequenceNumber++;
+
+            if (queue->nextToSend == nullptr)
+            {
+                queue->nextToSend =
+                    queue->sentMessages.tail;
+            }
+
+            *sequenceNumber = sequence;
+
+            result = QUEUE_SEND_SUCCESS;
+        }
+    }
+
+    LeaveCriticalSection(&queue->lock);
+
+    return result;
+}

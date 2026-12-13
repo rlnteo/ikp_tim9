@@ -132,10 +132,88 @@ int main()
         threadQueue1 != nullptr
         ? threadQueue1 : threadQueue2
     );
+    // Test 10 - Outgoing messages
 
+    MessageQueue* sendQueue = nullptr;
+
+    assert(AttachProcess(
+        &manager, "SendQueue", &sendQueue
+    ) == ATTACH_SUCCESS);
+
+    uint32_t sequence = 0;
+
+    assert(EnqueueOutgoingMessage(
+        sendQueue, "Hello", 5, &sequence
+    ) == QUEUE_SEND_SUCCESS);
+
+    assert(sequence == 1);
+    assert(sendQueue->sentMessages.count == 1);
+    assert(sendQueue->sentMessages.totalBytes == 5);
+
+    assert(EnqueueOutgoingMessage(
+        sendQueue, "World", 5, &sequence
+    ) == QUEUE_SEND_SUCCESS);
+
+    assert(sequence == 2);
+    assert(sendQueue->sentMessages.count == 2);
+    assert(sendQueue->sentMessages.totalBytes == 10);
+    assert(sendQueue->nextSequenceNumber == 3);
+
+    assert(sendQueue->nextToSend ==
+        sendQueue->sentMessages.head);
+
+    printf("Test 10: Outgoing messages PASSED\n");
+
+    // Test 11 - Invalid messages
+
+    assert(EnqueueOutgoingMessage(
+        sendQueue, nullptr, 5, &sequence
+    ) == QUEUE_SEND_INVALID_MESSAGE);
+
+    assert(EnqueueOutgoingMessage(
+        sendQueue, "Hello", 0, &sequence
+    ) == QUEUE_SEND_INVALID_MESSAGE);
+
+    assert(EnqueueOutgoingMessage(
+        sendQueue, "Hello",
+        MAX_MESSAGE_SIZE + 1, &sequence
+    ) == QUEUE_SEND_INVALID_MESSAGE);
+
+    printf("Test 11: Invalid messages PASSED\n");
+
+    // Test 12 - Memory limit
+
+    sendQueue->memoryLimit = 12;
+
+    assert(EnqueueOutgoingMessage(
+        sendQueue, "ABC", 3, &sequence
+    ) == QUEUE_SEND_FULL);
+
+    assert(sendQueue->sentMessages.count == 2);
+    assert(sendQueue->nextSequenceNumber == 3);
+
+    assert(EnqueueOutgoingMessage(
+        sendQueue, "AB", 2, &sequence
+    ) == QUEUE_SEND_SUCCESS);
+
+    assert(sequence == 3);
+    assert(sendQueue->sentMessages.totalBytes == 12);
+
+    printf("Test 12: Memory limit PASSED\n");
+
+    // Test 13 - Detached process
+
+    DetachProcess(sendQueue);
+
+    assert(EnqueueOutgoingMessage(
+        sendQueue, "Test", 4, &sequence
+    ) == QUEUE_SEND_NOT_ATTACHED);
+
+    assert(sendQueue->sentMessages.count == 3);
+
+    printf("Test 13: Detached process PASSED\n");
     ClearQueueManager(&manager);
-
-    printf("Test 10: Cleanup PASSED\n");
+    printf("Test 14: Cleanup PASSED\n");
 
     printf("\nALL QUEUE MANAGER TESTS PASSED!\n");
 
