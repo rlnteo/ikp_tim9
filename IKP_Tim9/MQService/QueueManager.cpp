@@ -498,3 +498,39 @@ MessageQueue* GetExistingQueue(
 
     return queue;
 }
+void ResetOutgoingMessages(
+    QueueManager* manager)
+{
+    if (manager == nullptr)
+        return;
+
+    EnterCriticalSection(&manager->lock);
+
+    for (size_t i = 0;
+        i < HASH_BUCKET_COUNT; i++)
+    {
+        QueueNode* node =
+            manager->map.buckets[i];
+
+        while (node != nullptr)
+        {
+            MessageQueue* queue =
+                &node->queue;
+
+            EnterCriticalSection(
+                &queue->lock
+            );
+
+            queue->nextToSend =
+                queue->sentMessages.head;
+
+            LeaveCriticalSection(
+                &queue->lock
+            );
+
+            node = node->next;
+        }
+    }
+
+    LeaveCriticalSection(&manager->lock);
+}

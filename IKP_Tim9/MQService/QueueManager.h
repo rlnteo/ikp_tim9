@@ -106,3 +106,6 @@ MessageQueue* GetExistingQueue(
     QueueManager* manager,
     const char* queueName
 );
+void ResetOutgoingMessages(
+    QueueManager* manager
+);
