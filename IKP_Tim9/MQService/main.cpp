@@ -42,54 +42,51 @@ int main()
         closesocket(listenSocket);
         ClearQueueManager(&manager);
         CleanupSockets();
+
         return 1;
     }
 
-    int mode = 0;
+    PeerReconnectContext reconnect = {};
+
+    reconnect.manager = &manager;
+    reconnect.running = 1;
 
     printf("\n1 - Wait for peer service\n");
     printf("2 - Connect to peer service\n");
     printf("Choose mode: ");
 
-    SOCKET peerSocket = INVALID_SOCKET;
+    bool validMode = false;
 
-    if (scanf_s("%d", &mode) == 1)
+    if (scanf_s("%d", &reconnect.mode) == 1)
     {
-        if (mode == 1)
+        if (reconnect.mode == 1)
         {
-            SOCKET peerListener =
-                CreatePeerListener(PEER_PORT);
-
-            if (peerListener != INVALID_SOCKET)
-            {
-                peerSocket =
-                    AcceptPeerConnection(peerListener);
-
-                closesocket(peerListener);
-            }
+            validMode = true;
         }
-        else if (mode == 2)
+        else if (reconnect.mode == 2)
         {
-            char ipAddress[64] = {};
-
             printf("Enter peer IP address: ");
 
             if (scanf_s(
                 "%63s",
-                ipAddress,
-                (unsigned int)sizeof(ipAddress)) == 1)
+                reconnect.ipAddress,
+                (unsigned int)
+                sizeof(reconnect.ipAddress)) == 1)
             {
-                peerSocket = ConnectToPeer(
-                    ipAddress,
-                    PEER_PORT
-                );
+                in_addr address = {};
+
+                validMode = inet_pton(
+                    AF_INET,
+                    reconnect.ipAddress,
+                    &address
+                ) == 1;
             }
         }
     }
 
-    if (peerSocket == INVALID_SOCKET)
+    if (!validMode)
     {
-        printf("Peer connection failed.\n");
+        printf("Invalid peer configuration.\n");
 
         CloseHandle(manager.sendEvent);
         closesocket(listenSocket);
@@ -99,29 +96,17 @@ int main()
         return 1;
     }
 
-    PeerContext context = {};
-
-    context.socket = peerSocket;
-    context.manager = &manager;
-    context.running = 1;
-    context.sendEvent = manager.sendEvent;
-
-    InitializeCriticalSection(
-        &context.socketSendLock
-    );
-
-    HANDLE peerThread = CreateThread(
+    HANDLE reconnectThread = CreateThread(
         nullptr,
         0,
-        PeerCommunicationThread,
-        &context,
+        PeerReconnectThread,
+        &reconnect,
         0,
         nullptr
     );
 
-    if (peerThread == nullptr)
+    if (reconnectThread == nullptr)
     {
-        closesocket(peerSocket);
         CloseHandle(manager.sendEvent);
         closesocket(listenSocket);
         ClearQueueManager(&manager);
@@ -130,20 +115,24 @@ int main()
         return 1;
     }
 
-    printf("Peer communication started.\n");
+    printf("Peer reconnection thread started.\n");
+    printf("Local client server is ready.\n");
 
     RunClientServer(
         listenSocket,
         &manager
     );
 
-    InterlockedExchange(&context.running, 0);
+    InterlockedExchange(
+        &reconnect.running, 0
+    );
+
     SetEvent(manager.sendEvent);
 
-    // PeerCommunicationThread zatvara peer socket.
-    // Uredno gasenje svih niti dodajemo kasnije.
-
     closesocket(listenSocket);
+
+    // Uredno gasenje svih niti
+    // implementiramo tokom Dana 6.
 
     ExitProcess(0);
 }

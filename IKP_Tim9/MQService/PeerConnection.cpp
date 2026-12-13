@@ -1,3 +1,4 @@
+
 #include "PeerConnection.h"
 #include "PeerSender.h"
 #include "PeerReciever.h"
@@ -39,8 +40,10 @@ SOCKET CreatePeerListener(
         return INVALID_SOCKET;
     }
 
-    printf("Peer listener started on port %u\n",
-        (unsigned int)port);
+    printf(
+        "Peer listener started on port %u\n",
+        (unsigned int)port
+    );
 
     return listenSocket;
 }
@@ -149,13 +152,19 @@ DWORD WINAPI PeerCommunicationThread(
 
     if (sender != nullptr)
     {
-        WaitForSingleObject(sender, INFINITE);
+        WaitForSingleObject(
+            sender, INFINITE
+        );
+
         CloseHandle(sender);
     }
 
     if (receiver != nullptr)
     {
-        WaitForSingleObject(receiver, INFINITE);
+        WaitForSingleObject(
+            receiver, INFINITE
+        );
+
         CloseHandle(receiver);
     }
 
@@ -198,4 +207,115 @@ bool SendPeerPacket(
     );
 
     return success;
+}
+
+DWORD WINAPI PeerReconnectThread(
+    LPVOID parameter)
+{
+    PeerReconnectContext* reconnect =
+        (PeerReconnectContext*)parameter;
+
+    if (reconnect == nullptr ||
+        reconnect->manager == nullptr)
+    {
+        return 1;
+    }
+
+    SOCKET peerListener = INVALID_SOCKET;
+
+    while (InterlockedCompareExchange(
+        &reconnect->running, 0, 0) != 0)
+    {
+        SOCKET peerSocket = INVALID_SOCKET;
+
+        if (reconnect->mode == 1)
+        {
+            if (peerListener == INVALID_SOCKET)
+            {
+                peerListener =
+                    CreatePeerListener(PEER_PORT);
+            }
+
+            if (peerListener != INVALID_SOCKET)
+            {
+                printf("Waiting for peer service...\n");
+
+                peerSocket =
+                    AcceptPeerConnection(peerListener);
+
+                if (peerSocket == INVALID_SOCKET)
+                {
+                    closesocket(peerListener);
+
+                    peerListener = INVALID_SOCKET;
+                }
+            }
+        }
+        else if (reconnect->mode == 2)
+        {
+            printf("Connecting to peer service...\n");
+
+            peerSocket = ConnectToPeer(
+                reconnect->ipAddress,
+                PEER_PORT
+            );
+        }
+        else
+        {
+            break;
+        }
+
+        if (peerSocket == INVALID_SOCKET)
+        {
+            printf(
+                "Connection unavailable. Retrying...\n"
+            );
+
+            Sleep(PEER_RECONNECT_DELAY);
+
+            continue;
+        }
+
+        // Ponovno slanje nepotvrdjenih poruka
+
+        ResetOutgoingMessages(
+            reconnect->manager
+        );
+
+        PeerContext context = {};
+
+        context.socket = peerSocket;
+        context.manager = reconnect->manager;
+        context.running = 1;
+
+        context.sendEvent =
+            reconnect->manager->sendEvent;
+
+        InitializeCriticalSection(
+            &context.socketSendLock
+        );
+
+        SetEvent(context.sendEvent);
+
+        printf("Peer communication started.\n");
+
+        PeerCommunicationThread(&context);
+
+        DeleteCriticalSection(
+            &context.socketSendLock
+        );
+
+        printf(
+            "Peer disconnected. Reconnecting...\n"
+        );
+
+        Sleep(PEER_RECONNECT_DELAY);
+    }
+
+    if (peerListener != INVALID_SOCKET)
+    {
+        closesocket(peerListener);
+    }
+
+    return 0;
 }
