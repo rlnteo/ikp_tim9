@@ -23,6 +23,7 @@ struct MessageQueue
     uint32_t nextSequenceNumber;
     uint32_t nextExpectedSequence;
     uint32_t lastAcknowledgedSequence;
+    uint32_t highestSentSequence;
 
     Message* nextToSend;
 

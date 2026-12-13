@@ -95,3 +95,14 @@ bool AcknowledgeIncomingMessage(
     MessageQueue* queue,
     uint32_t sequenceNumber
 );
+bool AcknowledgeOutgoingMessages(
+    MessageQueue* queue,
+    uint32_t sequenceNumber
+);
+uint32_t GetLastReceivedSequence(
+    MessageQueue* queue
+);
+MessageQueue* GetExistingQueue(
+    QueueManager* manager,
+    const char* queueName
+);
