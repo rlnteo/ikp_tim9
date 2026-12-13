@@ -131,3 +131,69 @@ static char connectedQueue[
             socketsInitialized = false;
         }
     }
+
+    bool SendMessage(
+        const void* data,
+        uint32_t size)
+    {
+        if (clientSocket == INVALID_SOCKET)
+            return false;
+
+        if (data == nullptr ||
+            size == 0 ||
+            size > PROTOCOL_MAX_PAYLOAD)
+        {
+            return false;
+        }
+
+        ProtocolHeader request = {};
+
+        request.type = MSG_SEND;
+        request.sequenceNumber = 0;
+        request.payloadSize = size;
+
+        strcpy_s(
+            request.queueName,
+            connectedQueue
+        );
+
+        if (!SendPacket(
+            clientSocket,
+            &request,
+            data))
+        {
+            Disconnect();
+            return false;
+        }
+
+        ProtocolHeader response = {};
+
+        if (!ReceiveHeader(
+            clientSocket,
+            &response))
+        {
+            Disconnect();
+            return false;
+        }
+
+        if (response.payloadSize != 0 ||
+            strcmp(
+                response.queueName,
+                connectedQueue) != 0)
+        {
+            Disconnect();
+            return false;
+        }
+
+        if (response.type == MSG_SEND_ERROR)
+            return false;
+
+        if (response.type != MSG_SEND_OK ||
+            response.sequenceNumber == 0)
+        {
+            Disconnect();
+            return false;
+        }
+
+        return true;
+    }

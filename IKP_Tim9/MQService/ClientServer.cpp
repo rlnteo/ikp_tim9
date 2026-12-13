@@ -63,12 +63,100 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                 attachedQueue->name
             );
 
-            ProtocolHeader nextRequest = {};
+            while (true)
+            {
+                ProtocolHeader nextRequest = {};
 
-            // Za sada cekamo odvajanje procesa.
-            // Ostale zahtjeve dodajemo narednog dana.
+                if (!ReceiveHeader(client, &nextRequest))
+                    break;
 
-            ReceiveHeader(client, &nextRequest);
+                if (strcmp(
+                    nextRequest.queueName,
+                    attachedQueue->name) != 0)
+                {
+                    break;
+                }
+
+                if (nextRequest.type == MSG_DETACH)
+                    break;
+
+                if (nextRequest.type != MSG_SEND ||
+                    nextRequest.sequenceNumber != 0 ||
+                    nextRequest.payloadSize == 0)
+                {
+                    break;
+                }
+
+                char* payload = (char*)malloc(
+                    nextRequest.payloadSize
+                );
+
+                if (payload == nullptr)
+                    break;
+
+                if (!ReceivePayload(
+                    client,
+                    &nextRequest,
+                    payload,
+                    nextRequest.payloadSize))
+                {
+                    free(payload);
+                    break;
+                }
+
+                uint32_t sequence = 0;
+
+                QueueSendResult sendResult =
+                    EnqueueOutgoingMessage(
+                        attachedQueue,
+                        payload,
+                        nextRequest.payloadSize,
+                        &sequence
+                    );
+
+                free(payload);
+
+                ProtocolHeader sendResponse = {};
+
+                sendResponse.type =
+                    sendResult == QUEUE_SEND_SUCCESS
+                    ? MSG_SEND_OK
+                    : MSG_SEND_ERROR;
+
+                sendResponse.sequenceNumber = sequence;
+                sendResponse.payloadSize = 0;
+
+                strcpy_s(
+                    sendResponse.queueName,
+                    attachedQueue->name
+                );
+
+                if (sendResult == QUEUE_SEND_SUCCESS)
+                {
+                    printf(
+                        "Message stored: queue=%s, seq=%u, size=%u\n",
+                        attachedQueue->name,
+                        sequence,
+                        nextRequest.payloadSize
+                    );
+                }
+                else
+                {
+                    printf(
+                        "Message rejected: queue=%s, error=%d\n",
+                        attachedQueue->name,
+                        (int)sendResult
+                    );
+                }
+
+                if (!SendPacket(
+                    client,
+                    &sendResponse,
+                    nullptr))
+                {
+                    break;
+                }
+            }
         }
     }
 
