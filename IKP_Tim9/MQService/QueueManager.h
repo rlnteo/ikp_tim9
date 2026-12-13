@@ -51,3 +51,18 @@ QueueSendResult EnqueueOutgoingMessage(
     uint32_t size,
     uint32_t* sequenceNumber
 );
+enum QueueReceiveResult
+{
+    QUEUE_RECEIVE_SUCCESS,
+    QUEUE_RECEIVE_DUPLICATE,
+    QUEUE_RECEIVE_OUT_OF_ORDER,
+    QUEUE_RECEIVE_INVALID,
+    QUEUE_RECEIVE_FAILED
+};
+
+QueueReceiveResult StoreIncomingMessage(
+    MessageQueue* queue,
+    uint32_t sequenceNumber,
+    const void* data,
+    uint32_t size
+);
