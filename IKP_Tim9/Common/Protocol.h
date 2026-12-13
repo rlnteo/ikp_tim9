@@ -29,8 +29,11 @@ enum MessageType : uint32_t
 
     MSG_HELLO = 11,
     MSG_QUEUE_LIST = 12,
-
-    MSG_DETACH = 13
+    MSG_DETACH = 13,
+    MSG_RECEIVE = 14,
+    MSG_RECEIVE_EMPTY = 15,
+    MSG_PROCESS_ACK_OK = 16,
+    MSG_PROCESS_ACK_ERROR = 17
 };
 
 struct ProtocolHeader

@@ -6,7 +6,7 @@
 bool IsValidMessageType(uint32_t type)
 {
     return type >= MSG_ATTACH &&
-        type <= MSG_DETACH;
+        type <= MSG_PROCESS_ACK_ERROR;
 }
 
 // Osnovna validacija zaglavlja

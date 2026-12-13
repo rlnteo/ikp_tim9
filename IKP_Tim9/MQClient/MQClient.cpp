@@ -197,3 +197,133 @@ static char connectedQueue[
 
         return true;
     }
+
+    bool ReceiveMessage(
+        void* buffer,
+        uint32_t bufferCapacity,
+        uint32_t* messageSize)
+    {
+        if (messageSize != nullptr)
+            *messageSize = 0;
+
+        if (clientSocket == INVALID_SOCKET ||
+            buffer == nullptr ||
+            bufferCapacity == 0 ||
+            messageSize == nullptr)
+        {
+            return false;
+        }
+
+        ProtocolHeader request = {};
+
+        request.type = MSG_RECEIVE;
+        request.sequenceNumber = 0;
+        request.payloadSize = 0;
+
+        strcpy_s(
+            request.queueName,
+            connectedQueue
+        );
+
+        if (!SendPacket(
+            clientSocket,
+            &request,
+            nullptr))
+        {
+            Disconnect();
+            return false;
+        }
+
+        ProtocolHeader response = {};
+
+        if (!ReceiveHeader(
+            clientSocket,
+            &response))
+        {
+            Disconnect();
+            return false;
+        }
+
+        if (strcmp(
+            response.queueName,
+            connectedQueue) != 0)
+        {
+            Disconnect();
+            return false;
+        }
+
+        if (response.type == MSG_RECEIVE_EMPTY &&
+            response.payloadSize == 0 &&
+            response.sequenceNumber == 0)
+        {
+            return false;
+        }
+
+        if (response.type != MSG_DELIVER ||
+            response.sequenceNumber == 0 ||
+            response.payloadSize == 0 ||
+            response.payloadSize > bufferCapacity)
+        {
+            Disconnect();
+            return false;
+        }
+
+        if (!ReceivePayload(
+            clientSocket,
+            &response,
+            buffer,
+            bufferCapacity))
+        {
+            Disconnect();
+            return false;
+        }
+
+        ProtocolHeader ack = {};
+
+        ack.type = MSG_PROCESS_ACK;
+
+        ack.sequenceNumber =
+            response.sequenceNumber;
+
+        ack.payloadSize = 0;
+
+        strcpy_s(
+            ack.queueName,
+            connectedQueue
+        );
+
+        if (!SendPacket(
+            clientSocket,
+            &ack,
+            nullptr))
+        {
+            Disconnect();
+            return false;
+        }
+
+        ProtocolHeader ackResponse = {};
+
+        if (!ReceiveHeader(
+            clientSocket,
+            &ackResponse))
+        {
+            Disconnect();
+            return false;
+        }
+
+        if (ackResponse.type != MSG_PROCESS_ACK_OK ||
+            ackResponse.sequenceNumber !=
+            response.sequenceNumber ||
+            ackResponse.payloadSize != 0 ||
+            strcmp(
+                ackResponse.queueName,
+                connectedQueue) != 0)
+        {
+            Disconnect();
+            return false;
+        }
+
+        *messageSize = response.payloadSize;
+
+        return true;
+    }

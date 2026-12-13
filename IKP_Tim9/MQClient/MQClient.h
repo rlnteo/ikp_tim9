@@ -13,3 +13,9 @@ bool SendMessage(
     const void* data,
     uint32_t size
 );
+
+bool ReceiveMessage(
+    void* buffer,
+    uint32_t bufferCapacity,
+    uint32_t* messageSize
+);
