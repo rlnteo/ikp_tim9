@@ -14,22 +14,71 @@ struct ClientContext
     ClientContext* next;
 };
 
+static bool IsStopping(ClientContext* context)
+{
+    return WaitForSingleObject(
+        context->stopEvent, 0) != WAIT_TIMEOUT;
+}
+
+// Cekanje spremnosti soketa.
+// 1 - spreman, 0 - timeout, -1 - greska ili gasenje.
+
+static int WaitForSocket(
+    ClientContext* context,
+    bool writing,
+    long timeoutMs)
+{
+    if (IsStopping(context))
+        return -1;
+
+    fd_set sockets;
+
+    FD_ZERO(&sockets);
+    FD_SET(context->socket, &sockets);
+
+    timeval timeout = {};
+
+    timeout.tv_sec = timeoutMs / 1000;
+    timeout.tv_usec = (timeoutMs % 1000) * 1000;
+
+    int result = select(
+        0,
+        writing ? nullptr : &sockets,
+        writing ? &sockets : nullptr,
+        nullptr,
+        &timeout
+    );
+
+    if (result == SOCKET_ERROR ||
+        IsStopping(context))
+    {
+        return -1;
+    }
+
+    return result > 0 ? 1 : 0;
+}
+
+// Prijem svih bajtova uz provjeru gasenja.
+
 static bool ReceiveClientBytes(
     ClientContext* context,
     void* buffer,
     int length)
 {
     char* data = (char*)buffer;
+
     int totalReceived = 0;
 
     while (totalReceived < length)
     {
-        if (WaitForSingleObject(
-            context->stopEvent,
-            0) != WAIT_TIMEOUT)
-        {
+        int ready = WaitForSocket(
+            context, false, 100);
+
+        if (ready < 0)
             return false;
-        }
+
+        if (ready == 0)
+            continue;
 
         int received = recv(
             context->socket,
@@ -43,18 +92,59 @@ static bool ReceiveClientBytes(
 
         if (received == SOCKET_ERROR)
         {
-            int error = WSAGetLastError();
-
-            if (error == WSAETIMEDOUT ||
-                error == WSAEWOULDBLOCK)
-            {
+            if (WSAGetLastError() == WSAEWOULDBLOCK)
                 continue;
-            }
 
             return false;
         }
 
         totalReceived += received;
+    }
+
+    return true;
+}
+
+// Slanje svih bajtova uz provjeru gasenja.
+
+static bool SendClientBytes(
+    ClientContext* context,
+    const void* buffer,
+    int length)
+{
+    const char* data = (const char*)buffer;
+
+    int totalSent = 0;
+
+    while (totalSent < length)
+    {
+        int ready = WaitForSocket(
+            context, true, 100);
+
+        if (ready < 0)
+            return false;
+
+        if (ready == 0)
+            continue;
+
+        int sent = send(
+            context->socket,
+            data + totalSent,
+            length - totalSent,
+            0
+        );
+
+        if (sent == 0)
+            return false;
+
+        if (sent == SOCKET_ERROR)
+        {
+            if (WSAGetLastError() == WSAEWOULDBLOCK)
+                continue;
+
+            return false;
+        }
+
+        totalSent += sent;
     }
 
     return true;
@@ -102,16 +192,120 @@ static bool ReceiveClientPayload(
     );
 }
 
+static bool SendClientPacket(
+    ClientContext* context,
+    const ProtocolHeader* header,
+    const void* payload)
+{
+    if (!ValidateHeader(header))
+        return false;
+
+    if (header->payloadSize > 0 &&
+        payload == nullptr)
+    {
+        return false;
+    }
+
+    unsigned char buffer[PROTOCOL_HEADER_SIZE];
+
+    if (!SerializeHeader(header, buffer))
+        return false;
+
+    if (!SendClientBytes(
+        context,
+        buffer,
+        (int)PROTOCOL_HEADER_SIZE))
+    {
+        return false;
+    }
+
+    if (header->payloadSize == 0)
+        return true;
+
+    return SendClientBytes(
+        context,
+        payload,
+        (int)header->payloadSize
+    );
+}
+
+// Automatska isporuka prve dostupne poruke.
+
+static bool DeliverPendingMessage(
+    ClientContext* context,
+    MessageQueue* queue,
+    char* buffer,
+    uint32_t* pendingSequence)
+{
+    // Prethodna poruka jos nije potvrdjena.
+
+    if (*pendingSequence != 0)
+        return true;
+
+    uint32_t sequence = 0;
+    uint32_t size = 0;
+
+    bool found = CopyIncomingMessage(
+        queue,
+        &sequence,
+        buffer,
+        PROTOCOL_MAX_PAYLOAD,
+        &size
+    );
+
+    if (!found)
+        return true;
+
+    ProtocolHeader header = {};
+
+    header.type = MSG_DELIVER;
+    header.sequenceNumber = sequence;
+    header.payloadSize = size;
+
+    strcpy_s(header.queueName, queue->name);
+
+    if (!SendClientPacket(
+        context,
+        &header,
+        buffer))
+    {
+        return false;
+    }
+
+    *pendingSequence = sequence;
+
+    printf(
+        "Automatic delivery: queue=%s, seq=%u, size=%u\n",
+        queue->name,
+        sequence,
+        size
+    );
+
+    return true;
+}
+
+// Obrada lokalnog klijenta.
 
 static DWORD WINAPI ClientThread(LPVOID parameter)
 {
     ClientContext* context =
         (ClientContext*)parameter;
 
-    SOCKET client = context->socket;
     QueueManager* manager = context->manager;
 
     MessageQueue* attachedQueue = nullptr;
+
+    char* buffer = (char*)malloc(
+        PROTOCOL_MAX_PAYLOAD
+    );
+
+    if (buffer == nullptr)
+    {
+        shutdown(context->socket, SD_BOTH);
+        return 1;
+    }
+
+    uint32_t pendingSequence = 0;
 
     ProtocolHeader request = {};
 
@@ -133,16 +327,13 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
             ? MSG_ATTACH_OK
             : MSG_ATTACH_ERROR;
 
-        response.sequenceNumber = 0;
-        response.payloadSize = 0;
-
         strcpy_s(
             response.queueName,
             request.queueName
         );
 
-        bool sent = SendPacket(
-            client,
+        bool sent = SendClientPacket(
+            context,
             &response,
             nullptr
         );
@@ -154,8 +345,34 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                 attachedQueue->name
             );
 
-            while (true)
+            while (!IsStopping(context))
             {
+                // Pokusaj automatske isporuke.
+
+                if (!DeliverPendingMessage(
+                    context,
+                    attachedQueue,
+                    buffer,
+                    &pendingSequence))
+                {
+                    break;
+                }
+
+                // Cekanje zahtjeva klijenta.
+                // Periodicno provjeravamo nove poruke.
+
+                int ready = WaitForSocket(
+                    context,
+                    false,
+                    pendingSequence == 0 ? 10 : 100
+                );
+
+                if (ready < 0)
+                    break;
+
+                if (ready == 0)
+                    continue;
+
                 ProtocolHeader nextRequest = {};
 
                 if (!ReceiveClientHeader(
@@ -172,68 +389,12 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                     break;
                 }
 
-                // Odvajanje procesa od reda.
+                // Odvajanje procesa.
 
                 if (nextRequest.type == MSG_DETACH)
                     break;
 
-                // Zahtjev za prijem poruke.
-
-                if (nextRequest.type == MSG_RECEIVE)
-                {
-                    if (nextRequest.payloadSize != 0 ||
-                        nextRequest.sequenceNumber != 0)
-                    {
-                        break;
-                    }
-
-                    char* buffer = (char*)malloc(
-                        PROTOCOL_MAX_PAYLOAD
-                    );
-
-                    if (buffer == nullptr)
-                        break;
-
-                    uint32_t sequence = 0;
-                    uint32_t size = 0;
-
-                    bool found = CopyIncomingMessage(
-                        attachedQueue,
-                        &sequence,
-                        buffer,
-                        PROTOCOL_MAX_PAYLOAD,
-                        &size
-                    );
-
-                    ProtocolHeader response = {};
-
-                    response.type = found
-                        ? MSG_DELIVER
-                        : MSG_RECEIVE_EMPTY;
-
-                    response.sequenceNumber = sequence;
-                    response.payloadSize = size;
-
-                    strcpy_s(
-                        response.queueName,
-                        attachedQueue->name
-                    );
-
-                    bool sent = SendPacket(
-                        client,
-                        &response,
-                        found ? buffer : nullptr
-                    );
-
-                    free(buffer);
-
-                    if (!sent)
-                        break;
-
-                    continue;
-                }
-
-                // Potvrda prijema lokalnog procesa.
+                // Potvrda automatski isporucene poruke.
 
                 if (nextRequest.type == MSG_PROCESS_ACK)
                 {
@@ -243,76 +404,84 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                         break;
                     }
 
-                    bool acknowledged =
-                        AcknowledgeIncomingMessage(
-                            attachedQueue,
-                            nextRequest.sequenceNumber
-                        );
+                    bool acknowledged = false;
 
-                    ProtocolHeader response = {};
+                    if (pendingSequence != 0 &&
+                        nextRequest.sequenceNumber ==
+                        pendingSequence)
+                    {
+                        acknowledged =
+                            AcknowledgeIncomingMessage(
+                                attachedQueue,
+                                pendingSequence
+                            );
+                    }
 
-                    response.type = acknowledged
+                    ProtocolHeader ackResponse = {};
+
+                    ackResponse.type =
+                        acknowledged
                         ? MSG_PROCESS_ACK_OK
                         : MSG_PROCESS_ACK_ERROR;
 
-                    response.sequenceNumber =
+                    ackResponse.sequenceNumber =
                         nextRequest.sequenceNumber;
 
-                    response.payloadSize = 0;
-
                     strcpy_s(
-                        response.queueName,
+                        ackResponse.queueName,
                         attachedQueue->name
                     );
 
                     if (acknowledged)
                     {
+                        printf(
+                            "Process ACK: queue=%s, seq=%u\n",
+                            attachedQueue->name,
+                            pendingSequence
+                        );
+
+                        pendingSequence = 0;
+
                         if (manager->sendEvent != nullptr)
                         {
                             SetEvent(manager->sendEvent);
                         }
-
-                        printf(
-                            "Process ACK: queue=%s, seq=%u\n",
-                            attachedQueue->name,
-                            nextRequest.sequenceNumber
-                        );
                     }
 
-                    if (!SendPacket(
-                        client,
-                        &response,
+                    if (!SendClientPacket(
+                        context,
+                        &ackResponse,
                         nullptr))
                     {
                         break;
                     }
 
+                    // Sljedeca poruka moze biti
+                    // isporucena tek nakon ACK-a.
+
+                    if (!acknowledged)
+                        break;
+
                     continue;
                 }
 
-                // Zahtjev za slanje poruke.
+                // Zahtjev za slanje nove poruke.
 
                 if (nextRequest.type != MSG_SEND ||
                     nextRequest.sequenceNumber != 0 ||
-                    nextRequest.payloadSize == 0)
+                    nextRequest.payloadSize == 0 ||
+                    nextRequest.payloadSize >
+                    PROTOCOL_MAX_PAYLOAD)
                 {
                     break;
                 }
-
-                char* payload = (char*)malloc(
-                    nextRequest.payloadSize
-                );
-
-                if (payload == nullptr)
-                    break;
 
                 if (!ReceiveClientPayload(
                     context,
                     &nextRequest,
-                    payload,
-                    nextRequest.payloadSize))
+                    buffer,
+                    PROTOCOL_MAX_PAYLOAD))
                 {
-                    free(payload);
                     break;
                 }
 
@@ -321,12 +490,10 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                 QueueSendResult sendResult =
                     EnqueueOutgoingMessage(
                         attachedQueue,
-                        payload,
+                        buffer,
                         nextRequest.payloadSize,
                         &sequence
                     );
-
-                free(payload);
 
                 ProtocolHeader sendResponse = {};
 
@@ -336,7 +503,6 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                     : MSG_SEND_ERROR;
 
                 sendResponse.sequenceNumber = sequence;
-                sendResponse.payloadSize = 0;
 
                 strcpy_s(
                     sendResponse.queueName,
@@ -366,8 +532,8 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                     );
                 }
 
-                if (!SendPacket(
-                    client,
+                if (!SendClientPacket(
+                    context,
                     &sendResponse,
                     nullptr))
                 {
@@ -387,10 +553,9 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
         DetachProcess(attachedQueue);
     }
 
-    shutdown(client, SD_BOTH);
+    shutdown(context->socket, SD_BOTH);
 
-    // Soket i kontekst oslobadja glavna
-    // nit lokalnog servera.
+    free(buffer);
 
     return 0;
 }
@@ -432,22 +597,6 @@ static void StopAllClients(
 {
     printf("Stopping local clients...\n");
 
-    ClientContext* current = *head;
-
-    // Prvo prekidamo komunikaciju svih klijenata.
-
-    while (current != nullptr)
-    {
-        shutdown(
-            current->socket,
-            SD_BOTH
-        );
-
-        current = current->next;
-    }
-
-    // Zatim cekamo zavrsetak svih niti.
-
     while (*head != nullptr)
     {
         ClientContext* context = *head;
@@ -469,6 +618,8 @@ static void StopAllClients(
     printf("All local client threads stopped.\n");
 }
 
+// Kreiranje lokalnog TCP servera.
+
 SOCKET CreateListeningSocket()
 {
     SOCKET listenSocket = socket(
@@ -484,7 +635,6 @@ SOCKET CreateListeningSocket()
 
     address.sin_family = AF_INET;
     address.sin_port = htons(SERVER_PORT);
-
     address.sin_addr.s_addr =
         htonl(INADDR_LOOPBACK);
 
@@ -494,7 +644,6 @@ SOCKET CreateListeningSocket()
         sizeof(address)) == SOCKET_ERROR)
     {
         closesocket(listenSocket);
-
         return INVALID_SOCKET;
     }
 
@@ -503,12 +652,24 @@ SOCKET CreateListeningSocket()
         SOMAXCONN) == SOCKET_ERROR)
     {
         closesocket(listenSocket);
+        return INVALID_SOCKET;
+    }
 
+    u_long nonBlocking = 1;
+
+    if (ioctlsocket(
+        listenSocket,
+        FIONBIO,
+        &nonBlocking) == SOCKET_ERROR)
+    {
+        closesocket(listenSocket);
         return INVALID_SOCKET;
     }
 
     return listenSocket;
 }
+
+// Prihvatanje novih lokalnih klijenata.
 
 void RunClientServer(
     SOCKET listenSocket,
@@ -530,38 +691,36 @@ void RunClientServer(
     );
 
     while (WaitForSingleObject(
-        stopEvent,
-        0) == WAIT_TIMEOUT)
+        stopEvent, 0) == WAIT_TIMEOUT)
     {
         CleanupFinishedClients(&clients);
 
-        fd_set readSet;
+        fd_set readSockets;
 
-        FD_ZERO(&readSet);
-        FD_SET(listenSocket, &readSet);
+        FD_ZERO(&readSockets);
+        FD_SET(listenSocket, &readSockets);
 
         timeval timeout = {};
 
         timeout.tv_sec = 0;
         timeout.tv_usec = 200000;
 
-        int ready = select(
+        int result = select(
             0,
-            &readSet,
+            &readSockets,
             nullptr,
             nullptr,
             &timeout
         );
 
-        if (ready == SOCKET_ERROR)
+        if (result == SOCKET_ERROR)
             break;
 
-        if (ready == 0)
+        if (result == 0)
             continue;
 
         if (WaitForSingleObject(
-            stopEvent,
-            0) != WAIT_TIMEOUT)
+            stopEvent, 0) != WAIT_TIMEOUT)
         {
             break;
         }
@@ -573,7 +732,23 @@ void RunClientServer(
         );
 
         if (client == INVALID_SOCKET)
+        {
+            if (WSAGetLastError() == WSAEWOULDBLOCK)
+                continue;
+
             break;
+        }
+
+        u_long nonBlocking = 1;
+
+        if (ioctlsocket(
+            client,
+            FIONBIO,
+            &nonBlocking) == SOCKET_ERROR)
+        {
+            closesocket(client);
+            continue;
+        }
 
         ClientContext* context =
             (ClientContext*)calloc(
@@ -587,41 +762,9 @@ void RunClientServer(
             continue;
         }
 
-
         context->socket = client;
         context->manager = manager;
         context->stopEvent = stopEvent;
-
-        DWORD timeoutMs = 200;
-
-        if (setsockopt(
-            client,
-            SOL_SOCKET,
-            SO_RCVTIMEO,
-            (const char*)&timeoutMs,
-            sizeof(timeoutMs)) == SOCKET_ERROR)
-        {
-            closesocket(client);
-            free(context);
-            continue;
-        }
-
-        // Ogranicenje blokirajuceg slanja.
-
-        DWORD sendTimeoutMs = 1000;
-
-        if (setsockopt(
-            client,
-            SOL_SOCKET,
-            SO_SNDTIMEO,
-            (const char*)&sendTimeoutMs,
-            sizeof(sendTimeoutMs)) == SOCKET_ERROR)
-        {
-            closesocket(client);
-            free(context);
-            continue;
-        }
-
 
         context->thread = CreateThread(
             nullptr,
@@ -636,7 +779,6 @@ void RunClientServer(
         {
             closesocket(client);
             free(context);
-
             continue;
         }
 
@@ -644,6 +786,8 @@ void RunClientServer(
 
         clients = context;
     }
+
+    SetEvent(stopEvent);
 
     printf("Local server stopping...\n");
 
