@@ -1,3 +1,4 @@
+
 #pragma once
 
 #include "../Common/QueueHashMap.h"
@@ -37,6 +38,7 @@ AttachResult AttachProcess(
 void DetachProcess(MessageQueue* queue);
 
 void ClearQueueManager(QueueManager* manager);
+
 enum QueueSendResult
 {
     QUEUE_SEND_SUCCESS,
@@ -52,6 +54,7 @@ QueueSendResult EnqueueOutgoingMessage(
     uint32_t size,
     uint32_t* sequenceNumber
 );
+
 enum QueueReceiveResult
 {
     QUEUE_RECEIVE_SUCCESS,
@@ -67,6 +70,7 @@ QueueReceiveResult StoreIncomingMessage(
     const void* data,
     uint32_t size
 );
+
 bool CopyOutgoingMessage(
     MessageQueue* queue,
     uint32_t* sequenceNumber,
@@ -74,6 +78,7 @@ bool CopyOutgoingMessage(
     uint32_t bufferCapacity,
     uint32_t* messageSize
 );
+
 bool AdvanceOutgoingMessage(
     MessageQueue* queue,
     uint32_t sequenceNumber
@@ -84,6 +89,7 @@ size_t CollectQueues(
     MessageQueue** queues,
     size_t capacity
 );
+
 bool CopyIncomingMessage(
     MessageQueue* queue,
     uint32_t* sequenceNumber,
@@ -91,21 +97,37 @@ bool CopyIncomingMessage(
     uint32_t bufferCapacity,
     uint32_t* messageSize
 );
+
 bool AcknowledgeIncomingMessage(
     MessageQueue* queue,
     uint32_t sequenceNumber
 );
+
 bool AcknowledgeOutgoingMessages(
     MessageQueue* queue,
     uint32_t sequenceNumber
 );
+
 uint32_t GetLastReceivedSequence(
     MessageQueue* queue
 );
+
 MessageQueue* GetExistingQueue(
     QueueManager* manager,
     const char* queueName
 );
+
 void ResetOutgoingMessages(
     QueueManager* manager
+);
+
+// Nove funkcije za slanje ACK-a
+
+uint32_t GetPendingPeerAck(
+    MessageQueue* queue
+);
+
+void MarkPeerAckSent(
+    MessageQueue* queue,
+    uint32_t sequence
 );

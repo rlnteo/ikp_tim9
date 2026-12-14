@@ -1,3 +1,4 @@
+
 #pragma once
 
 #include "MessageList.h"
@@ -24,6 +25,8 @@ struct MessageQueue
     uint32_t nextExpectedSequence;
     uint32_t lastAcknowledgedSequence;
     uint32_t highestSentSequence;
+    uint32_t lastProcessAcknowledgedSequence;
+    uint32_t lastPeerAckSent;
 
     Message* nextToSend;
 

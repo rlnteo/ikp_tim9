@@ -1,3 +1,4 @@
+
 #include "MessageQueue.h"
 #include <string.h>
 
@@ -43,6 +44,8 @@ bool InitQueue(
     queue->nextExpectedSequence = 1;
     queue->lastAcknowledgedSequence = 0;
     queue->highestSentSequence = 0;
+    queue->lastProcessAcknowledgedSequence = 0;
+    queue->lastPeerAckSent = 0;
 
     queue->nextToSend = nullptr;
 

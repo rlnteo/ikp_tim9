@@ -198,6 +198,8 @@ QueueReceiveResult StoreIncomingMessage(
 
     if (sequenceNumber < queue->nextExpectedSequence)
     {
+        queue->lastPeerAckSent = 0;
+
         result = QUEUE_RECEIVE_DUPLICATE;
     }
     else if (sequenceNumber > queue->nextExpectedSequence)
@@ -412,6 +414,12 @@ bool AcknowledgeIncomingMessage(
         success = RemoveFirst(
             &queue->receivedMessages
         );
+
+        if (success)
+        {
+            queue->lastProcessAcknowledgedSequence =
+                sequenceNumber;
+        }
     }
 
     LeaveCriticalSection(&queue->lock);
@@ -464,6 +472,7 @@ bool AcknowledgeOutgoingMessages(
 
     return success;
 }
+
 uint32_t GetLastReceivedSequence(
     MessageQueue* queue)
 {
@@ -479,6 +488,7 @@ uint32_t GetLastReceivedSequence(
 
     return sequence;
 }
+
 MessageQueue* GetExistingQueue(
     QueueManager* manager,
     const char* queueName)
@@ -498,6 +508,7 @@ MessageQueue* GetExistingQueue(
 
     return queue;
 }
+
 void ResetOutgoingMessages(
     QueueManager* manager)
 {
@@ -514,23 +525,58 @@ void ResetOutgoingMessages(
 
         while (node != nullptr)
         {
-            MessageQueue* queue =
-                &node->queue;
+            MessageQueue* queue = &node->queue;
 
-            EnterCriticalSection(
-                &queue->lock
-            );
+            EnterCriticalSection(&queue->lock);
 
             queue->nextToSend =
                 queue->sentMessages.head;
 
-            LeaveCriticalSection(
-                &queue->lock
-            );
+            queue->lastPeerAckSent = 0;
+
+            LeaveCriticalSection(&queue->lock);
 
             node = node->next;
         }
     }
 
     LeaveCriticalSection(&manager->lock);
+}
+
+uint32_t GetPendingPeerAck(
+    MessageQueue* queue)
+{
+    if (queue == nullptr)
+        return 0;
+
+    EnterCriticalSection(&queue->lock);
+
+    uint32_t sequence =
+        queue->lastProcessAcknowledgedSequence >
+        queue->lastPeerAckSent
+        ? queue->lastProcessAcknowledgedSequence
+        : 0;
+
+    LeaveCriticalSection(&queue->lock);
+
+    return sequence;
+}
+
+void MarkPeerAckSent(
+    MessageQueue* queue,
+    uint32_t sequence)
+{
+    if (queue == nullptr)
+        return;
+
+    EnterCriticalSection(&queue->lock);
+
+    if (sequence <=
+        queue->lastProcessAcknowledgedSequence &&
+        sequence > queue->lastPeerAckSent)
+    {
+        queue->lastPeerAckSent = sequence;
+    }
+
+    LeaveCriticalSection(&queue->lock);
 }
