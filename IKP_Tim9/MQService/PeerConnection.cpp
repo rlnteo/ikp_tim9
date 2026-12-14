@@ -7,6 +7,46 @@
 #include <stdlib.h>
 #include <string.h>
 
+static bool StopRequested(HANDLE stopEvent)
+{
+    return WaitForSingleObject(
+        stopEvent, 0
+    ) != WAIT_TIMEOUT;
+}
+
+struct PeerStopContext
+{
+    SOCKET socket;
+    HANDLE stopEvent;
+    HANDLE finishedEvent;
+};
+
+static DWORD WINAPI PeerStopThread(
+    LPVOID parameter)
+{
+    PeerStopContext* context =
+        (PeerStopContext*)parameter;
+
+    HANDLE events[2] = {
+        context->stopEvent,
+        context->finishedEvent
+    };
+
+    DWORD result = WaitForMultipleObjects(
+        2,
+        events,
+        FALSE,
+        INFINITE
+    );
+
+    if (result == WAIT_OBJECT_0)
+    {
+        shutdown(context->socket, SD_BOTH);
+    }
+
+    return 0;
+}
+
 static bool SendQueueList(
     SOCKET socket,
     QueueManager* manager)
@@ -64,8 +104,6 @@ static bool SendQueueList(
     }
 
     free(queues);
-
-    // Prazan paket oznacava kraj spiska.
 
     ProtocolHeader end = {};
 
@@ -206,6 +244,19 @@ SOCKET CreatePeerListener(unsigned short port)
         return INVALID_SOCKET;
     }
 
+    // Neblokirajuci listener.
+
+    u_long nonBlocking = 1;
+
+    if (ioctlsocket(
+        listener,
+        FIONBIO,
+        &nonBlocking) == SOCKET_ERROR)
+    {
+        closesocket(listener);
+        return INVALID_SOCKET;
+    }
+
     printf(
         "Peer listener started on port %hu\n",
         port
@@ -225,6 +276,20 @@ SOCKET AcceptPeerConnection(SOCKET listener)
     if (peerSocket == INVALID_SOCKET)
         return INVALID_SOCKET;
 
+    // Vracanje prihvacenog soketa
+    // u blokirajuci rezim.
+
+    u_long blocking = 0;
+
+    if (ioctlsocket(
+        peerSocket,
+        FIONBIO,
+        &blocking) == SOCKET_ERROR)
+    {
+        closesocket(peerSocket);
+        return INVALID_SOCKET;
+    }
+
     if (!EnableKeepAlive(peerSocket))
     {
         printf("TCP keep-alive failed.\n");
@@ -240,9 +305,49 @@ SOCKET AcceptPeerConnection(SOCKET listener)
     return peerSocket;
 }
 
-SOCKET ConnectToPeer(
+static SOCKET WaitForPeer(
+    SOCKET listener,
+    HANDLE stopEvent)
+{
+    while (!StopRequested(stopEvent))
+    {
+        fd_set readSet;
+
+        FD_ZERO(&readSet);
+        FD_SET(listener, &readSet);
+
+        timeval timeout = {};
+
+        timeout.tv_sec = 0;
+        timeout.tv_usec = 200000;
+
+        int ready = select(
+            0,
+            &readSet,
+            nullptr,
+            nullptr,
+            &timeout
+        );
+
+        if (ready == SOCKET_ERROR)
+            return INVALID_SOCKET;
+
+        if (ready == 0)
+            continue;
+
+        if (StopRequested(stopEvent))
+            return INVALID_SOCKET;
+
+        return AcceptPeerConnection(listener);
+    }
+
+    return INVALID_SOCKET;
+}
+
+static SOCKET ConnectToPeerInternal(
     const char* ipAddress,
-    unsigned short port)
+    unsigned short port,
+    HANDLE stopEvent)
 {
     if (ipAddress == nullptr)
         return INVALID_SOCKET;
@@ -270,10 +375,111 @@ SOCKET ConnectToPeer(
         return INVALID_SOCKET;
     }
 
-    if (connect(
+    u_long nonBlocking = 1;
+
+    if (ioctlsocket(
+        peerSocket,
+        FIONBIO,
+        &nonBlocking) == SOCKET_ERROR)
+    {
+        closesocket(peerSocket);
+        return INVALID_SOCKET;
+    }
+
+    int result = connect(
         peerSocket,
         (sockaddr*)&address,
-        sizeof(address)) == SOCKET_ERROR)
+        sizeof(address)
+    );
+
+    bool connected = result == 0;
+
+    if (!connected)
+    {
+        int error = WSAGetLastError();
+
+        if (error != WSAEWOULDBLOCK &&
+            error != WSAEINPROGRESS &&
+            error != WSAEALREADY)
+        {
+            closesocket(peerSocket);
+            return INVALID_SOCKET;
+        }
+
+        ULONGLONG start = GetTickCount64();
+
+        while (GetTickCount64() - start < 5000)
+        {
+            if (stopEvent != nullptr &&
+                StopRequested(stopEvent))
+            {
+                break;
+            }
+
+            fd_set writeSet;
+            fd_set errorSet;
+
+            FD_ZERO(&writeSet);
+            FD_ZERO(&errorSet);
+
+            FD_SET(peerSocket, &writeSet);
+            FD_SET(peerSocket, &errorSet);
+
+            timeval timeout = {};
+
+            timeout.tv_sec = 0;
+            timeout.tv_usec = 200000;
+
+            int ready = select(
+                0,
+                nullptr,
+                &writeSet,
+                &errorSet,
+                &timeout
+            );
+
+            if (ready == SOCKET_ERROR)
+                break;
+
+            if (ready == 0)
+                continue;
+
+            int socketError = 0;
+            int length = sizeof(socketError);
+
+            if (getsockopt(
+                peerSocket,
+                SOL_SOCKET,
+                SO_ERROR,
+                (char*)&socketError,
+                &length) == 0 &&
+                socketError == 0 &&
+                FD_ISSET(peerSocket, &writeSet))
+            {
+                connected = true;
+            }
+
+            break;
+        }
+    }
+
+    if (!connected ||
+        (stopEvent != nullptr &&
+            StopRequested(stopEvent)))
+    {
+        closesocket(peerSocket);
+        return INVALID_SOCKET;
+    }
+
+    // Vracanje u blokirajuci rezim
+    // za postojece sendAll i recvAll funkcije.
+
+    u_long blocking = 0;
+
+    if (ioctlsocket(
+        peerSocket,
+        FIONBIO,
+        &blocking) == SOCKET_ERROR)
     {
         closesocket(peerSocket);
         return INVALID_SOCKET;
@@ -292,6 +498,17 @@ SOCKET ConnectToPeer(
     printf("Connected to peer service.\n");
 
     return peerSocket;
+}
+
+SOCKET ConnectToPeer(
+    const char* ipAddress,
+    unsigned short port)
+{
+    return ConnectToPeerInternal(
+        ipAddress,
+        port,
+        nullptr
+    );
 }
 
 DWORD WINAPI PeerCommunicationThread(
@@ -351,9 +568,10 @@ DWORD WINAPI PeerCommunicationThread(
         CloseHandle(receiverThread);
     }
 
-    closesocket(context->socket);
+    // Soket zatvara PeerReconnectThread
+    // nakon zavrsetka PeerStopThread niti.
 
-    printf("Peer connection closed.\n");
+    printf("Peer communication threads stopped.\n");
 
     return 0;
 }
@@ -399,15 +617,17 @@ DWORD WINAPI PeerReconnectThread(
         (PeerReconnectContext*)parameter;
 
     if (reconnect == nullptr ||
-        reconnect->manager == nullptr)
+        reconnect->manager == nullptr ||
+        reconnect->stopEvent == nullptr)
     {
         return 1;
     }
 
     SOCKET peerListener = INVALID_SOCKET;
 
-    while (InterlockedCompareExchange(
-        &reconnect->running, 0, 0) != 0)
+    while (!StopRequested(reconnect->stopEvent) &&
+        InterlockedCompareExchange(
+            &reconnect->running, 0, 0) != 0)
     {
         SOCKET peerSocket = INVALID_SOCKET;
 
@@ -425,10 +645,10 @@ DWORD WINAPI PeerReconnectThread(
                     "Waiting for peer service...\n"
                 );
 
-                peerSocket =
-                    AcceptPeerConnection(
-                        peerListener
-                    );
+                peerSocket = WaitForPeer(
+                    peerListener,
+                    reconnect->stopEvent
+                );
 
                 if (peerSocket == INVALID_SOCKET)
                 {
@@ -444,13 +664,22 @@ DWORD WINAPI PeerReconnectThread(
                 "Connecting to peer service...\n"
             );
 
-            peerSocket = ConnectToPeer(
+            peerSocket = ConnectToPeerInternal(
                 reconnect->ipAddress,
-                PEER_PORT
+                PEER_PORT,
+                reconnect->stopEvent
             );
         }
         else
         {
+            break;
+        }
+
+        if (StopRequested(reconnect->stopEvent))
+        {
+            if (peerSocket != INVALID_SOCKET)
+                closesocket(peerSocket);
+
             break;
         }
 
@@ -460,70 +689,142 @@ DWORD WINAPI PeerReconnectThread(
                 "Connection unavailable. Retrying...\n"
             );
 
-            Sleep(PEER_RECONNECT_DELAY);
+            WaitForSingleObject(
+                reconnect->stopEvent,
+                PEER_RECONNECT_DELAY
+            );
 
             continue;
+        }
+
+        HANDLE finishedEvent = CreateEvent(
+            nullptr,
+            TRUE,
+            FALSE,
+            nullptr
+        );
+
+        if (finishedEvent == nullptr)
+        {
+            closesocket(peerSocket);
+            break;
+        }
+
+        PeerStopContext stopContext = {};
+
+        stopContext.socket = peerSocket;
+
+        stopContext.stopEvent =
+            reconnect->stopEvent;
+
+        stopContext.finishedEvent =
+            finishedEvent;
+
+        HANDLE stopThread = CreateThread(
+            nullptr,
+            0,
+            PeerStopThread,
+            &stopContext,
+            0,
+            nullptr
+        );
+
+        if (stopThread == nullptr)
+        {
+            CloseHandle(finishedEvent);
+            closesocket(peerSocket);
+
+            break;
         }
 
         // Razmjena redova prije DATA i ACK paketa.
 
-        if (!ExchangeQueueLists(
+        bool synchronized = ExchangeQueueLists(
             peerSocket,
             reconnect->manager,
-            reconnect->mode))
+            reconnect->mode
+        );
+
+        if (synchronized &&
+            !StopRequested(reconnect->stopEvent))
         {
-            printf(
-                "Queue synchronization failed.\n"
+            ResetOutgoingMessages(
+                reconnect->manager
             );
 
-            shutdown(peerSocket, SD_BOTH);
-            closesocket(peerSocket);
+            PeerContext context = {};
 
-            Sleep(PEER_RECONNECT_DELAY);
+            context.socket = peerSocket;
+            context.manager = reconnect->manager;
+            context.running = 1;
 
-            continue;
+            context.sendEvent =
+                reconnect->manager->sendEvent;
+
+            InitializeCriticalSection(
+                &context.socketSendLock
+            );
+
+            SetEvent(context.sendEvent);
+
+            printf(
+                "Peer communication started.\n"
+            );
+
+            PeerCommunicationThread(&context);
+
+            DeleteCriticalSection(
+                &context.socketSendLock
+            );
+        }
+        else
+        {
+            printf(
+                "Queue synchronization interrupted.\n"
+            );
         }
 
-        ResetOutgoingMessages(
-            reconnect->manager
+        // Zaustavljanje pomocne niti.
+
+        SetEvent(finishedEvent);
+
+        WaitForSingleObject(
+            stopThread,
+            INFINITE
         );
 
-        PeerContext context = {};
+        CloseHandle(stopThread);
+        CloseHandle(finishedEvent);
 
-        context.socket = peerSocket;
-        context.manager = reconnect->manager;
-        context.running = 1;
+        shutdown(peerSocket, SD_BOTH);
 
-        context.sendEvent =
-            reconnect->manager->sendEvent;
+        closesocket(peerSocket);
 
-        InitializeCriticalSection(
-            &context.socketSendLock
-        );
+        printf("Peer connection closed.\n");
 
-        SetEvent(context.sendEvent);
-
-        printf(
-            "Peer communication started.\n"
-        );
-
-        PeerCommunicationThread(&context);
-
-        DeleteCriticalSection(
-            &context.socketSendLock
-        );
+        if (StopRequested(reconnect->stopEvent))
+            break;
 
         printf(
             "Peer disconnected. Reconnecting...\n"
         );
 
-        Sleep(PEER_RECONNECT_DELAY);
+        WaitForSingleObject(
+            reconnect->stopEvent,
+            PEER_RECONNECT_DELAY
+        );
     }
 
     if (peerListener != INVALID_SOCKET)
     {
         closesocket(peerListener);
     }
+
+    InterlockedExchange(
+        &reconnect->running, 0
+    );
+
+    printf("Peer reconnection thread stopped.\n");
 
     return 0;
 }
