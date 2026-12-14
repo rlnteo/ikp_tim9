@@ -1,3 +1,4 @@
+
 #include "ClientServer.h"
 #include "../Common/ProtocolIO.h"
 #include <stdio.h>
@@ -67,8 +68,12 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
             {
                 ProtocolHeader nextRequest = {};
 
-                if (!ReceiveHeader(client, &nextRequest))
+                if (!ReceiveHeader(
+                    client,
+                    &nextRequest))
+                {
                     break;
+                }
 
                 if (strcmp(
                     nextRequest.queueName,
@@ -77,8 +82,13 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                     break;
                 }
 
+                // Odvajanje procesa od reda
+
                 if (nextRequest.type == MSG_DETACH)
                     break;
+
+                // Zahtjev za prijem poruke
+
                 if (nextRequest.type == MSG_RECEIVE)
                 {
                     if (nextRequest.payloadSize != 0 ||
@@ -133,6 +143,8 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                     continue;
                 }
 
+                // Potvrda prijema od lokalnog procesa
+
                 if (nextRequest.type == MSG_PROCESS_ACK)
                 {
                     if (nextRequest.payloadSize != 0 ||
@@ -165,6 +177,14 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
 
                     if (acknowledged)
                     {
+                        // Budi nit za slanje ACK-a
+                        // prema drugom servisu.
+
+                        if (manager->sendEvent != nullptr)
+                        {
+                            SetEvent(manager->sendEvent);
+                        }
+
                         printf(
                             "Process ACK: queue=%s, seq=%u\n",
                             attachedQueue->name,
@@ -182,6 +202,8 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
 
                     continue;
                 }
+
+                // Zahtjev za slanje poruke
 
                 if (nextRequest.type != MSG_SEND ||
                     nextRequest.sequenceNumber != 0 ||
@@ -204,6 +226,7 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                     nextRequest.payloadSize))
                 {
                     free(payload);
+
                     break;
                 }
 
@@ -240,6 +263,7 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                     {
                         SetEvent(manager->sendEvent);
                     }
+
                     printf(
                         "Message stored: queue=%s, seq=%u, size=%u\n",
                         attachedQueue->name,
@@ -278,6 +302,7 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
     }
 
     shutdown(client, SD_BOTH);
+
     closesocket(client);
 
     return 0;
@@ -305,19 +330,19 @@ SOCKET CreateListeningSocket()
     if (bind(
         listenSocket,
         (sockaddr*)&address,
-        sizeof(address)
-    ) == SOCKET_ERROR)
+        sizeof(address)) == SOCKET_ERROR)
     {
         closesocket(listenSocket);
+
         return INVALID_SOCKET;
     }
 
     if (listen(
         listenSocket,
-        SOMAXCONN
-    ) == SOCKET_ERROR)
+        SOMAXCONN) == SOCKET_ERROR)
     {
         closesocket(listenSocket);
+
         return INVALID_SOCKET;
     }
 
@@ -352,6 +377,7 @@ void RunClientServer(
         if (context == nullptr)
         {
             closesocket(client);
+
             continue;
         }
 
@@ -370,7 +396,9 @@ void RunClientServer(
         if (thread == nullptr)
         {
             free(context);
+
             closesocket(client);
+
             continue;
         }
 

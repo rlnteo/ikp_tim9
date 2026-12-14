@@ -1,3 +1,4 @@
+
 #include "PeerReciever.h"
 #include "../Common/ProtocolIO.h"
 #include <stdio.h>
@@ -47,6 +48,7 @@ DWORD WINAPI PeerReceiverThread(
         }
 
         // DATA paket
+
         if (header.type == MSG_DATA)
         {
             if (header.payloadSize == 0)
@@ -105,37 +107,14 @@ DWORD WINAPI PeerReceiverThread(
                 break;
             }
 
-            // Kumulativni ACK
-            ProtocolHeader ack = {};
+            // Prijemna nit ne salje ACK.
+            // Budi nit zaduzenu za slanje.
 
-            ack.type = MSG_ACK;
-
-            ack.sequenceNumber =
-                GetLastReceivedSequence(queue);
-
-            ack.payloadSize = 0;
-
-            strcpy_s(
-                ack.queueName,
-                header.queueName
-            );
-
-            if (!SendPeerPacket(
-                context,
-                &ack,
-                nullptr))
-            {
-                break;
-            }
-
-            printf(
-                "Peer ACK sent: queue=%s, seq=%u\n",
-                ack.queueName,
-                ack.sequenceNumber
-            );
+            SetEvent(context->sendEvent);
         }
 
         // ACK paket
+
         else if (header.type == MSG_ACK)
         {
             if (header.payloadSize != 0 ||
@@ -153,19 +132,11 @@ DWORD WINAPI PeerReceiverThread(
             if (queue == nullptr)
                 break;
 
-            EnterCriticalSection(
-                &context->socketSendLock
-            );
-
             bool acknowledged =
                 AcknowledgeOutgoingMessages(
                     queue,
                     header.sequenceNumber
                 );
-
-            LeaveCriticalSection(
-                &context->socketSendLock
-            );
 
             if (!acknowledged)
             {
