@@ -11,6 +11,7 @@ constexpr uint32_t PROTOCOL_MAX_PAYLOAD =
 
 constexpr uint32_t PROTOCOL_WINDOW_SIZE = 64;
 
+// Tipovi poruka mreznog protokola.
 enum MessageType : uint32_t
 {
     MSG_ATTACH = 1,
@@ -36,6 +37,7 @@ enum MessageType : uint32_t
     MSG_PROCESS_ACK_ERROR = 17
 };
 
+// Zaglavlje paketa fiksne velicine 44 bajta.
 struct ProtocolHeader
 {
     uint32_t type;
@@ -45,20 +47,28 @@ struct ProtocolHeader
     char queueName[PROTOCOL_QUEUE_NAME_SIZE];
 };
 
+// Provjera velicine zaglavlja pri kompajliranju.
 static_assert(
     sizeof(ProtocolHeader) == PROTOCOL_HEADER_SIZE,
     "Invalid protocol header size"
     );
 
+// Provjerava da li je tip poruke podrzan.
 bool IsValidMessageType(uint32_t type);
 
+// Provjerava osnovnu ispravnost zaglavlja.
 bool ValidateHeader(const ProtocolHeader* header);
 
+// Pretvara zaglavlje u mrezni format.
+// buffer mora imati najmanje 44 bajta.
+// Vraca true ako je serijalizacija uspjesna.
 bool SerializeHeader(
     const ProtocolHeader* header,
     unsigned char* buffer
 );
 
+// Pretvara 44 bajta iz mreznog formata u zaglavlje.
+// Vraca true ako je deserijalizacija uspjesna.
 bool DeserializeHeader(
     const unsigned char* buffer,
     ProtocolHeader* header
