@@ -1,60 +1,223 @@
+
 #include "PeerConnection.h"
 #include "PeerSender.h"
 #include "PeerReciever.h"
 #include "../Common/ProtocolIO.h"
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
-SOCKET CreatePeerListener(
-    unsigned short port)
+static bool SendQueueList(
+    SOCKET socket,
+    QueueManager* manager)
 {
-    SOCKET listenSocket = socket(
+    size_t capacity =
+        CollectQueues(manager, nullptr, 0);
+
+    MessageQueue** queues = nullptr;
+
+    if (capacity > 0)
+    {
+        queues = (MessageQueue**)calloc(
+            capacity,
+            sizeof(MessageQueue*)
+        );
+
+        if (queues == nullptr)
+            return false;
+    }
+
+    size_t count = CollectQueues(
+        manager,
+        queues,
+        capacity
+    );
+
+    if (count > capacity)
+        count = capacity;
+
+    ProtocolHeader hello = {};
+
+    hello.type = MSG_HELLO;
+
+    if (!SendPacket(socket, &hello, nullptr))
+    {
+        free(queues);
+        return false;
+    }
+
+    for (size_t i = 0; i < count; i++)
+    {
+        ProtocolHeader header = {};
+
+        header.type = MSG_QUEUE_LIST;
+        header.payloadSize = QUEUE_NAME_SIZE;
+
+        if (!SendPacket(
+            socket,
+            &header,
+            queues[i]->name))
+        {
+            free(queues);
+            return false;
+        }
+    }
+
+    free(queues);
+
+    // Prazan paket oznacava kraj spiska.
+
+    ProtocolHeader end = {};
+
+    end.type = MSG_QUEUE_LIST;
+
+    return SendPacket(socket, &end, nullptr);
+}
+
+static bool ReceiveQueueList(
+    SOCKET socket,
+    QueueManager* manager)
+{
+    ProtocolHeader hello = {};
+
+    if (!ReceiveHeader(socket, &hello) ||
+        hello.type != MSG_HELLO ||
+        hello.payloadSize != 0 ||
+        hello.sequenceNumber != 0)
+    {
+        return false;
+    }
+
+    while (true)
+    {
+        ProtocolHeader header = {};
+
+        if (!ReceiveHeader(socket, &header))
+            return false;
+
+        if (header.type != MSG_QUEUE_LIST ||
+            header.sequenceNumber != 0)
+        {
+            return false;
+        }
+
+        if (header.payloadSize == 0)
+            return true;
+
+        if (header.payloadSize != QUEUE_NAME_SIZE)
+            return false;
+
+        char queueName[QUEUE_NAME_SIZE] = {};
+
+        if (!ReceivePayload(
+            socket,
+            &header,
+            queueName,
+            sizeof(queueName)))
+        {
+            return false;
+        }
+
+        if (!IsValidQueueName(queueName))
+            return false;
+
+        MessageQueue* queue =
+            GetOrCreateQueue(
+                manager,
+                queueName
+            );
+
+        if (queue == nullptr)
+            return false;
+
+        printf(
+            "Peer queue synchronized: %s\n",
+            queueName
+        );
+    }
+}
+
+static bool ExchangeQueueLists(
+    SOCKET socket,
+    QueueManager* manager,
+    int mode)
+{
+    printf("Synchronizing queue lists...\n");
+
+    bool success = false;
+
+    if (mode == 1)
+    {
+        success =
+            ReceiveQueueList(socket, manager) &&
+            SendQueueList(socket, manager);
+    }
+    else if (mode == 2)
+    {
+        success =
+            SendQueueList(socket, manager) &&
+            ReceiveQueueList(socket, manager);
+    }
+
+    if (success)
+    {
+        printf(
+            "Queue synchronization completed. "
+            "Total queues: %zu\n",
+            CollectQueues(manager, nullptr, 0)
+        );
+    }
+
+    return success;
+}
+
+SOCKET CreatePeerListener(unsigned short port)
+{
+    SOCKET listener = socket(
         AF_INET,
         SOCK_STREAM,
         IPPROTO_TCP
     );
 
-    if (listenSocket == INVALID_SOCKET)
+    if (listener == INVALID_SOCKET)
         return INVALID_SOCKET;
 
     sockaddr_in address = {};
 
     address.sin_family = AF_INET;
     address.sin_port = htons(port);
-    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    address.sin_addr.s_addr =
+        htonl(INADDR_ANY);
 
     if (bind(
-        listenSocket,
+        listener,
         (sockaddr*)&address,
         sizeof(address)) == SOCKET_ERROR)
     {
-        closesocket(listenSocket);
+        closesocket(listener);
         return INVALID_SOCKET;
     }
 
     if (listen(
-        listenSocket,
+        listener,
         SOMAXCONN) == SOCKET_ERROR)
     {
-        closesocket(listenSocket);
+        closesocket(listener);
         return INVALID_SOCKET;
     }
 
     printf(
-        "Peer listener started on port %u\n",
-        (unsigned int)port
+        "Peer listener started on port %hu\n",
+        port
     );
 
-    return listenSocket;
+    return listener;
 }
 
-SOCKET AcceptPeerConnection(
-    SOCKET listenSocket)
+SOCKET AcceptPeerConnection(SOCKET listener)
 {
-    if (listenSocket == INVALID_SOCKET)
-        return INVALID_SOCKET;
-
     SOCKET peerSocket = accept(
-        listenSocket,
+        listener,
         nullptr,
         nullptr
     );
@@ -64,7 +227,7 @@ SOCKET AcceptPeerConnection(
 
     if (!EnableKeepAlive(peerSocket))
     {
-        printf("Keep-alive configuration failed.\n");
+        printf("TCP keep-alive failed.\n");
 
         closesocket(peerSocket);
 
@@ -118,7 +281,7 @@ SOCKET ConnectToPeer(
 
     if (!EnableKeepAlive(peerSocket))
     {
-        printf("Keep-alive configuration failed.\n");
+        printf("TCP keep-alive failed.\n");
 
         closesocket(peerSocket);
 
@@ -140,7 +303,7 @@ DWORD WINAPI PeerCommunicationThread(
     if (context == nullptr)
         return 1;
 
-    HANDLE sender = CreateThread(
+    HANDLE senderThread = CreateThread(
         nullptr,
         0,
         PeerSenderThread,
@@ -149,7 +312,7 @@ DWORD WINAPI PeerCommunicationThread(
         nullptr
     );
 
-    HANDLE receiver = CreateThread(
+    HANDLE receiverThread = CreateThread(
         nullptr,
         0,
         PeerReceiverThread,
@@ -158,8 +321,8 @@ DWORD WINAPI PeerCommunicationThread(
         nullptr
     );
 
-    if (sender == nullptr ||
-        receiver == nullptr)
+    if (senderThread == nullptr ||
+        receiverThread == nullptr)
     {
         InterlockedExchange(
             &context->running, 0
@@ -170,22 +333,22 @@ DWORD WINAPI PeerCommunicationThread(
         shutdown(context->socket, SD_BOTH);
     }
 
-    if (sender != nullptr)
+    if (senderThread != nullptr)
     {
         WaitForSingleObject(
-            sender, INFINITE
+            senderThread, INFINITE
         );
 
-        CloseHandle(sender);
+        CloseHandle(senderThread);
     }
 
-    if (receiver != nullptr)
+    if (receiverThread != nullptr)
     {
         WaitForSingleObject(
-            receiver, INFINITE
+            receiverThread, INFINITE
         );
 
-        CloseHandle(receiver);
+        CloseHandle(receiverThread);
     }
 
     closesocket(context->socket);
@@ -258,10 +421,14 @@ DWORD WINAPI PeerReconnectThread(
 
             if (peerListener != INVALID_SOCKET)
             {
-                printf("Waiting for peer service...\n");
+                printf(
+                    "Waiting for peer service...\n"
+                );
 
                 peerSocket =
-                    AcceptPeerConnection(peerListener);
+                    AcceptPeerConnection(
+                        peerListener
+                    );
 
                 if (peerSocket == INVALID_SOCKET)
                 {
@@ -273,7 +440,9 @@ DWORD WINAPI PeerReconnectThread(
         }
         else if (reconnect->mode == 2)
         {
-            printf("Connecting to peer service...\n");
+            printf(
+                "Connecting to peer service...\n"
+            );
 
             peerSocket = ConnectToPeer(
                 reconnect->ipAddress,
@@ -296,7 +465,24 @@ DWORD WINAPI PeerReconnectThread(
             continue;
         }
 
-        // Ponovno slanje nepotvrdjenih poruka
+        // Razmjena redova prije DATA i ACK paketa.
+
+        if (!ExchangeQueueLists(
+            peerSocket,
+            reconnect->manager,
+            reconnect->mode))
+        {
+            printf(
+                "Queue synchronization failed.\n"
+            );
+
+            shutdown(peerSocket, SD_BOTH);
+            closesocket(peerSocket);
+
+            Sleep(PEER_RECONNECT_DELAY);
+
+            continue;
+        }
 
         ResetOutgoingMessages(
             reconnect->manager
@@ -317,7 +503,9 @@ DWORD WINAPI PeerReconnectThread(
 
         SetEvent(context.sendEvent);
 
-        printf("Peer communication started.\n");
+        printf(
+            "Peer communication started.\n"
+        );
 
         PeerCommunicationThread(&context);
 
