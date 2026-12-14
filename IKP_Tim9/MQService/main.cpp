@@ -5,22 +5,47 @@
 
 static HANDLE stopEvent = nullptr;
 
-// Obrada Ctrl + C.
+// Stiti stopEvent od istovremenog pristupa
+// glavne niti i ConsoleHandler niti.
+static SRWLOCK stopEventLock = SRWLOCK_INIT;
 
+// Obradjuje Ctrl+C i Ctrl+Break.
 static BOOL WINAPI ConsoleHandler(DWORD signal)
 {
     if (signal == CTRL_C_EVENT ||
         signal == CTRL_BREAK_EVENT)
     {
+        AcquireSRWLockShared(&stopEventLock);
+
         if (stopEvent != nullptr)
         {
             SetEvent(stopEvent);
         }
 
+        ReleaseSRWLockShared(&stopEventLock);
+
         return TRUE;
     }
 
     return FALSE;
+}
+
+// Uklanja handler i bezbjedno zatvara stopEvent.
+static void CleanupStopEvent()
+{
+    SetConsoleCtrlHandler(
+        ConsoleHandler, FALSE
+    );
+
+    AcquireSRWLockExclusive(&stopEventLock);
+
+    if (stopEvent != nullptr)
+    {
+        CloseHandle(stopEvent);
+        stopEvent = nullptr;
+    }
+
+    ReleaseSRWLockExclusive(&stopEventLock);
 }
 
 int main()
@@ -201,8 +226,7 @@ int main()
         return 1;
     }
 
-    // Zajednicki signal za zaustavljanje servisa.
-
+    // Zajednicki signal za gasenje servisa.
     stopEvent = CreateEvent(
         nullptr,
         TRUE,
@@ -224,15 +248,12 @@ int main()
 
     reconnect.stopEvent = stopEvent;
 
-    // Registracija Ctrl + C handlera.
-
     if (!SetConsoleCtrlHandler(
         ConsoleHandler, TRUE))
     {
         printf("Console handler setup failed.\n");
 
-        CloseHandle(stopEvent);
-        stopEvent = nullptr;
+        CleanupStopEvent();
 
         CloseHandle(manager.sendEvent);
         closesocket(listenSocket);
@@ -253,13 +274,7 @@ int main()
 
     if (reconnectThread == nullptr)
     {
-        SetConsoleCtrlHandler(
-            ConsoleHandler, FALSE
-        );
-
-        // stopEvent ostaje validan do izlaska
-        // iz procesa zbog moguce aktivne
-        // ConsoleHandler niti.
+        CleanupStopEvent();
 
         CloseHandle(manager.sendEvent);
         closesocket(listenSocket);
@@ -273,8 +288,7 @@ int main()
     printf("Local client server is ready.\n");
     printf("Press Ctrl+C to stop MQService.\n");
 
-    // Lokalni server radi do zahtjeva za gasenje.
-
+    // Lokalni server radi do signala za gasenje.
     RunClientServer(
         listenSocket,
         &manager,
@@ -283,8 +297,7 @@ int main()
 
     printf("\nStopping MQService...\n");
 
-    // Signaliziranje zavrsetka peer komunikacije.
-
+    // Zaustavljanje peer komunikacije.
     InterlockedExchange(
         &reconnect.running, 0
     );
@@ -294,8 +307,7 @@ int main()
 
     closesocket(listenSocket);
 
-    // Cekanje zavrsetka peer niti.
-
+    // Cekanje zavrsetka svih peer niti.
     WaitForSingleObject(
         reconnectThread,
         INFINITE
@@ -305,21 +317,19 @@ int main()
 
     printf("All service threads stopped.\n");
 
-    // Oslobadjanje redova i poruka.
-
+    // Oslobadjanje memorije redova i poruka.
     ClearQueueManager(&manager);
 
     printf("Queue manager cleared.\n");
 
     CloseHandle(manager.sendEvent);
 
-    SetConsoleCtrlHandler(
-        ConsoleHandler, FALSE
-    );
+    manager.sendEvent = nullptr;
 
-    // Windows oslobadja stopEvent pri izlasku
-    // iz procesa. Ne zatvaramo ga ranije zbog
-    // moguce aktivne ConsoleHandler niti.
+    // Handler vise ne moze koristiti zatvoren handle.
+    CleanupStopEvent();
+
+    printf("Service event handles closed.\n");
 
     CleanupSockets();
 
