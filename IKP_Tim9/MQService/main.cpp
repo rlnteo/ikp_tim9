@@ -1,3 +1,4 @@
+
 #include "ClientServer.h"
 #include "PeerConnection.h"
 #include <stdio.h>
@@ -5,6 +6,22 @@
 int main()
 {
     printf("Starting MQService...\n");
+
+    unsigned int memoryMB = 0;
+    unsigned int queueCount = 0;
+
+    printf("Memory limit per queue (MB): ");
+
+    if (scanf_s("%u", &memoryMB) != 1 ||
+        memoryMB == 0 ||
+        memoryMB > 4096)
+    {
+        printf("Invalid memory limit.\n");
+        return 1;
+    }
+
+    size_t memoryLimit =
+        (size_t)memoryMB * 1024 * 1024;
 
     if (!InitializeSockets())
     {
@@ -14,11 +31,78 @@ int main()
 
     QueueManager manager;
 
-    if (!InitQueueManager(&manager))
+    if (!InitQueueManager(&manager, memoryLimit))
     {
         CleanupSockets();
         return 1;
     }
+
+    printf("Number of initial queues: ");
+
+    if (scanf_s("%u", &queueCount) != 1 ||
+        queueCount > 10000)
+    {
+        printf("Invalid queue count.\n");
+
+        ClearQueueManager(&manager);
+        CleanupSockets();
+
+        return 1;
+    }
+
+    for (unsigned int i = 0; i < queueCount; i++)
+    {
+        char queueName[QUEUE_NAME_SIZE] = {};
+
+        printf("Queue %u name: ", i + 1);
+
+        if (scanf_s(
+            "%31s",
+            queueName,
+            (unsigned int)sizeof(queueName)) != 1)
+        {
+            ClearQueueManager(&manager);
+            CleanupSockets();
+
+            return 1;
+        }
+
+        if (GetExistingQueue(
+            &manager, queueName) != nullptr)
+        {
+            printf("Queue already exists.\n");
+
+            ClearQueueManager(&manager);
+            CleanupSockets();
+
+            return 1;
+        }
+
+        MessageQueue* queue =
+            GetOrCreateQueue(&manager, queueName);
+
+        if (queue == nullptr)
+        {
+            printf("Queue creation failed.\n");
+
+            ClearQueueManager(&manager);
+            CleanupSockets();
+
+            return 1;
+        }
+
+        printf("Queue created: %s\n", queueName);
+    }
+
+    printf(
+        "Memory limit per queue: %u MB\n",
+        memoryMB
+    );
+
+    printf(
+        "Initial queues created: %u\n",
+        queueCount
+    );
 
     SOCKET listenSocket =
         CreateListeningSocket();
@@ -27,6 +111,7 @@ int main()
     {
         ClearQueueManager(&manager);
         CleanupSockets();
+
         return 1;
     }
 
@@ -131,8 +216,7 @@ int main()
 
     closesocket(listenSocket);
 
-    // Uredno gasenje svih niti
-    // implementiramo tokom Dana 6.
+    // Graceful shutdown - naredni korak.
 
     ExitProcess(0);
 }
