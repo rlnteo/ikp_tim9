@@ -24,6 +24,7 @@ static unsigned char incomingBuffer[PROTOCOL_MAX_PAYLOAD];
 static uint32_t incomingSize = 0;
 static uint32_t incomingSequence = 0;
 static bool messageReady = false;
+static bool messageTaken = false;
 
 static void StopConnection()
 {
@@ -82,6 +83,7 @@ static DWORD WINAPI ReceiverThread(LPVOID)
                 incomingSize = header.payloadSize;
                 incomingSequence = header.sequenceNumber;
                 messageReady = true;
+                messageTaken = false;
             }
 
             ReleaseSRWLockExclusive(&stateLock);
@@ -119,25 +121,35 @@ static DWORD WINAPI ReceiverThread(LPVOID)
 
 static void DisconnectInternal()
 {
+    // Signalizacija prijemnoj niti da zavrsi rad.
     StopConnection();
 
+    // Prekid komunikacije i blokirajuceg recv poziva.
     if (clientSocket != INVALID_SOCKET)
     {
         shutdown(clientSocket, SD_BOTH);
-        closesocket(clientSocket);
     }
 
+    // Cekanje zavrsetka prijemne niti.
     if (receiverThread != nullptr)
     {
         WaitForSingleObject(
-            receiverThread, INFINITE);
+            receiverThread,
+            INFINITE
+        );
 
         CloseHandle(receiverThread);
         receiverThread = nullptr;
     }
 
-    clientSocket = INVALID_SOCKET;
+    // Zatvaranje soketa nakon zavrsetka niti.
+    if (clientSocket != INVALID_SOCKET)
+    {
+        closesocket(clientSocket);
+        clientSocket = INVALID_SOCKET;
+    }
 
+    // Oslobadjanje event handle-ova.
     if (responseEvent != nullptr)
     {
         CloseHandle(responseEvent);
@@ -150,17 +162,24 @@ static void DisconnectInternal()
         stopEvent = nullptr;
     }
 
+    // Resetovanje stanja klijenta.
     AcquireSRWLockExclusive(&stateLock);
 
     incomingSize = 0;
     incomingSequence = 0;
     messageReady = false;
+    messageTaken = false;
     lastResponse = {};
 
     ReleaseSRWLockExclusive(&stateLock);
 
-    memset(connectedQueue, 0, sizeof(connectedQueue));
+    memset(
+        connectedQueue,
+        0,
+        sizeof(connectedQueue)
+    );
 
+    // Oslobadjanje WinSock resursa.
     if (socketsInitialized)
     {
         CleanupSockets();
@@ -411,6 +430,7 @@ bool ReceiveMessage(
     AcquireSRWLockExclusive(&stateLock);
 
     if (!messageReady ||
+        messageTaken ||
         incomingSize > bufferCapacity)
     {
         ReleaseSRWLockExclusive(&stateLock);
@@ -418,12 +438,41 @@ bool ReceiveMessage(
         return false;
     }
 
-    uint32_t size = incomingSize;
+    memcpy(buffer, incomingBuffer, incomingSize);
+
+    *messageSize = incomingSize;
+
+    messageTaken = true;
+
+    ReleaseSRWLockExclusive(&stateLock);
+    ReleaseSRWLockExclusive(&apiLock);
+
+    return true;
+}
+bool AcknowledgeMessage()
+{
+    AcquireSRWLockExclusive(&apiLock);
+
+    if (InterlockedCompareExchange(
+        &running, 0, 0) == 0)
+    {
+        ReleaseSRWLockExclusive(&apiLock);
+        return false;
+    }
+
+    AcquireSRWLockExclusive(&stateLock);
+
+    if (!messageReady || !messageTaken)
+    {
+        ReleaseSRWLockExclusive(&stateLock);
+        ReleaseSRWLockExclusive(&apiLock);
+        return false;
+    }
+
     uint32_t sequence = incomingSequence;
 
-    memcpy(buffer, incomingBuffer, size);
-
     messageReady = false;
+    messageTaken = false;
     incomingSize = 0;
     incomingSequence = 0;
 
@@ -454,8 +503,6 @@ bool ReceiveMessage(
 
         return false;
     }
-
-    *messageSize = size;
 
     ReleaseSRWLockExclusive(&apiLock);
 

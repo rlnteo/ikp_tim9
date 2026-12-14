@@ -10,6 +10,7 @@ constexpr uint32_t MAX_PAYLOAD = 100 * 1024;
 static unsigned char buffer[MAX_PAYLOAD];
 static unsigned char expected[MAX_PAYLOAD];
 
+// Generise deterministicki sadrzaj poruke.
 void GenerateMessage(
     unsigned char* data,
     uint32_t size,
@@ -23,6 +24,7 @@ void GenerateMessage(
     memcpy(data, &sequence, sizeof(sequence));
 }
 
+// Ispisuje rezultate mjerenja performansi.
 void PrintResults(
     uint32_t count,
     uint32_t size,
@@ -49,6 +51,7 @@ void PrintResults(
     printf("=============================\n");
 }
 
+// Salje zadati broj poruka.
 bool RunSender(uint32_t count, uint32_t size)
 {
     auto start = std::chrono::steady_clock::now();
@@ -90,6 +93,7 @@ bool RunSender(uint32_t count, uint32_t size)
     return true;
 }
 
+// Prima, provjerava i potvrdjuje poruke.
 bool RunReceiver(uint32_t count, uint32_t size)
 {
     auto start = std::chrono::steady_clock::now();
@@ -125,6 +129,7 @@ bool RunReceiver(uint32_t count, uint32_t size)
 
         uint32_t expectedSequence = received + 1;
 
+        // Provjera velicine poruke.
         if (actualSize != size)
         {
             printf("Invalid message size at %u\n",
@@ -139,6 +144,7 @@ bool RunReceiver(uint32_t count, uint32_t size)
             expectedSequence
         );
 
+        // Provjera sadrzaja i FIFO redoslijeda.
         if (memcmp(buffer, expected, size) != 0)
         {
             uint32_t actualSequence = 0;
@@ -155,6 +161,17 @@ bool RunReceiver(uint32_t count, uint32_t size)
 
             printf("Actual sequence: %u\n",
                 actualSequence);
+
+            break;
+        }
+
+        // ACK se salje tek nakon uspjesne provjere.
+        if (!AcknowledgeMessage())
+        {
+            printf(
+                "Acknowledgment failed at message %u\n",
+                expectedSequence
+            );
 
             break;
         }
@@ -187,6 +204,7 @@ bool RunReceiver(uint32_t count, uint32_t size)
 
     uint32_t extraSize = 0;
 
+    // Provjera da nema dodatnih ili dupliranih poruka.
     for (int i = 0; i < 100; i++)
     {
         if (ReceiveMessage(
@@ -204,6 +222,7 @@ bool RunReceiver(uint32_t count, uint32_t size)
 
     printf("All expected messages received in order.\n");
     printf("Message content verified.\n");
+    printf("All expected messages acknowledged.\n");
     printf("No extra messages detected.\n");
     printf("RECEIVER TEST PASSED\n");
 

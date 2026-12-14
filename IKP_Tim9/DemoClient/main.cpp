@@ -1,3 +1,4 @@
+
 #include "../MQClient/MQClient.h"
 #include <stdio.h>
 #include <string.h>
@@ -32,8 +33,10 @@ int main()
     while (true)
     {
         printf("\n1 - Send message\n");
-        printf("2 - Receive message\n");
+        printf("2 - Receive and acknowledge message\n");
         printf("3 - Exit\n");
+        printf("4 - Receive without acknowledgment\n");
+        printf("5 - Acknowledge pending message\n");
         printf("Choose option: ");
 
         char option[32] = {};
@@ -57,7 +60,9 @@ int main()
             else
                 printf("Message sending failed.\n");
         }
-        else if (strcmp(option, "2\n") == 0)
+        else if (
+            strcmp(option, "2\n") == 0 ||
+            strcmp(option, "4\n") == 0)
         {
             uint32_t size = 0;
 
@@ -72,6 +77,23 @@ int main()
                     "Received message: %s\n",
                     receiveBuffer
                 );
+
+                if (strcmp(option, "2\n") == 0)
+                {
+                    if (AcknowledgeMessage())
+                    {
+                        printf("Message acknowledged.\n");
+                    }
+                    else
+                    {
+                        printf("Acknowledgment failed.\n");
+                        break;
+                    }
+                }
+                else
+                {
+                    printf("Message is NOT acknowledged.\n");
+                }
             }
             else
             {
@@ -81,6 +103,13 @@ int main()
         else if (strcmp(option, "3\n") == 0)
         {
             break;
+        }
+        else if (strcmp(option, "5\n") == 0)
+        {
+            if (AcknowledgeMessage())
+                printf("Message acknowledged.\n");
+            else
+                printf("No pending message or acknowledgment failed.\n");
         }
         else
         {
