@@ -10,8 +10,98 @@ struct ClientContext
     SOCKET socket;
     QueueManager* manager;
     HANDLE thread;
+    HANDLE stopEvent;
     ClientContext* next;
 };
+
+static bool ReceiveClientBytes(
+    ClientContext* context,
+    void* buffer,
+    int length)
+{
+    char* data = (char*)buffer;
+    int totalReceived = 0;
+
+    while (totalReceived < length)
+    {
+        if (WaitForSingleObject(
+            context->stopEvent,
+            0) != WAIT_TIMEOUT)
+        {
+            return false;
+        }
+
+        int received = recv(
+            context->socket,
+            data + totalReceived,
+            length - totalReceived,
+            0
+        );
+
+        if (received == 0)
+            return false;
+
+        if (received == SOCKET_ERROR)
+        {
+            int error = WSAGetLastError();
+
+            if (error == WSAETIMEDOUT ||
+                error == WSAEWOULDBLOCK)
+            {
+                continue;
+            }
+
+            return false;
+        }
+
+        totalReceived += received;
+    }
+
+    return true;
+}
+
+static bool ReceiveClientHeader(
+    ClientContext* context,
+    ProtocolHeader* header)
+{
+    unsigned char buffer[PROTOCOL_HEADER_SIZE];
+
+    if (!ReceiveClientBytes(
+        context,
+        buffer,
+        (int)PROTOCOL_HEADER_SIZE))
+    {
+        return false;
+    }
+
+    return DeserializeHeader(buffer, header);
+}
+
+static bool ReceiveClientPayload(
+    ClientContext* context,
+    const ProtocolHeader* header,
+    void* buffer,
+    size_t capacity)
+{
+    if (!ValidateHeader(header))
+        return false;
+
+    if (header->payloadSize == 0)
+        return true;
+
+    if (buffer == nullptr ||
+        capacity < header->payloadSize)
+    {
+        return false;
+    }
+
+    return ReceiveClientBytes(
+        context,
+        buffer,
+        (int)header->payloadSize
+    );
+}
+
 
 static DWORD WINAPI ClientThread(LPVOID parameter)
 {
@@ -25,7 +115,7 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
 
     ProtocolHeader request = {};
 
-    if (ReceiveHeader(client, &request) &&
+    if (ReceiveClientHeader(context, &request) &&
         request.type == MSG_ATTACH &&
         request.payloadSize == 0 &&
         request.sequenceNumber == 0)
@@ -68,8 +158,8 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
             {
                 ProtocolHeader nextRequest = {};
 
-                if (!ReceiveHeader(
-                    client,
+                if (!ReceiveClientHeader(
+                    context,
                     &nextRequest))
                 {
                     break;
@@ -216,8 +306,8 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                 if (payload == nullptr)
                     break;
 
-                if (!ReceivePayload(
-                    client,
+                if (!ReceiveClientPayload(
+                    context,
                     &nextRequest,
                     payload,
                     nextRequest.payloadSize))
@@ -497,8 +587,41 @@ void RunClientServer(
             continue;
         }
 
+
         context->socket = client;
         context->manager = manager;
+        context->stopEvent = stopEvent;
+
+        DWORD timeoutMs = 200;
+
+        if (setsockopt(
+            client,
+            SOL_SOCKET,
+            SO_RCVTIMEO,
+            (const char*)&timeoutMs,
+            sizeof(timeoutMs)) == SOCKET_ERROR)
+        {
+            closesocket(client);
+            free(context);
+            continue;
+        }
+
+        // Ogranicenje blokirajuceg slanja.
+
+        DWORD sendTimeoutMs = 1000;
+
+        if (setsockopt(
+            client,
+            SOL_SOCKET,
+            SO_SNDTIMEO,
+            (const char*)&sendTimeoutMs,
+            sizeof(sendTimeoutMs)) == SOCKET_ERROR)
+        {
+            closesocket(client);
+            free(context);
+            continue;
+        }
+
 
         context->thread = CreateThread(
             nullptr,
