@@ -1,3 +1,4 @@
+
 #include "PeerSender.h"
 #include "../Common/ProtocolIO.h"
 #include <stdio.h>
@@ -77,6 +78,50 @@ DWORD WINAPI PeerSenderThread(
                 if (queue == nullptr)
                     continue;
 
+                // Slanje kumulativnog ACK-a
+
+                uint32_t ackSequence =
+                    GetPendingPeerAck(queue);
+
+                if (ackSequence != 0)
+                {
+                    ProtocolHeader ack = {};
+
+                    ack.type = MSG_ACK;
+                    ack.sequenceNumber = ackSequence;
+
+                    strcpy_s(
+                        ack.queueName,
+                        queue->name
+                    );
+
+                    if (!SendPeerPacket(
+                        context,
+                        &ack,
+                        nullptr))
+                    {
+                        InterlockedExchange(
+                            &context->running, 0);
+
+                        break;
+                    }
+
+                    MarkPeerAckSent(
+                        queue,
+                        ackSequence
+                    );
+
+                    sentSomething = true;
+
+                    printf(
+                        "Peer ACK sent: queue=%s, seq=%u\n",
+                        ack.queueName,
+                        ackSequence
+                    );
+                }
+
+                // Slanje DATA paketa
+
                 uint32_t sequence = 0;
                 uint32_t size = 0;
 
@@ -101,26 +146,20 @@ DWORD WINAPI PeerSenderThread(
                     queue->name
                 );
 
-                EnterCriticalSection(
-                    &context->socketSendLock
-                );
+                // Evidentiranje pokusaja slanja
+                // prije upisa na TCP soket.
+
+                if (!AdvanceOutgoingMessage(
+                    queue,
+                    sequence))
+                {
+                    continue;
+                }
 
                 bool sent = SendPeerPacket(
                     context,
                     &header,
                     buffer
-                );
-
-                if (sent)
-                {
-                    AdvanceOutgoingMessage(
-                        queue,
-                        header.sequenceNumber
-                    );
-                }
-
-                LeaveCriticalSection(
-                    &context->socketSendLock
                 );
 
                 if (!sent)
