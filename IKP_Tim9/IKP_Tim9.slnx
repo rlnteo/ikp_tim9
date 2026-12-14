@@ -12,4 +12,5 @@
   <Project Path="QueueHashMapTests/QueueHashMapTests.vcxproj" Id="557c3361-c338-427e-a62b-ced61e555c7d" />
   <Project Path="QueueManagerTests/QueueManagerTests.vcxproj" Id="d3a1e0a3-4ee7-41ed-a474-32c9ed4a3560" />
   <Project Path="SocketTests/SocketTests.vcxproj" Id="2121f5b3-6a02-4284-a474-8f4e3df48548" />
+  <Project Path="StressClient/StressClient.vcxproj" Id="72eec485-df45-4b86-b88d-8dd396d8d153" />
 </Solution>
