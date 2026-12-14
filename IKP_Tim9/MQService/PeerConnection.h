@@ -1,24 +1,11 @@
 #pragma once
 
 #include "../Common/SocketUtils.h"
-#include "QueueManager.h"
 #include "../Common/Protocol.h"
+#include "QueueManager.h"
 
 constexpr unsigned short PEER_PORT = 5601;
 constexpr DWORD PEER_RECONNECT_DELAY = 2000;
-
-SOCKET CreatePeerListener(
-    unsigned short port
-);
-
-SOCKET AcceptPeerConnection(
-    SOCKET listenSocket
-);
-
-SOCKET ConnectToPeer(
-    const char* ipAddress,
-    unsigned short port
-);
 
 struct PeerContext
 {
@@ -35,7 +22,22 @@ struct PeerReconnectContext
     int mode;
     char ipAddress[64];
     volatile LONG running;
+
+    HANDLE stopEvent;
 };
+
+SOCKET CreatePeerListener(
+    unsigned short port
+);
+
+SOCKET AcceptPeerConnection(
+    SOCKET listener
+);
+
+SOCKET ConnectToPeer(
+    const char* ipAddress,
+    unsigned short port
+);
 
 DWORD WINAPI PeerCommunicationThread(
     LPVOID parameter
