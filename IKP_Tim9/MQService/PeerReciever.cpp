@@ -47,6 +47,68 @@ DWORD WINAPI PeerReceiverThread(
             break;
         }
 
+        // Azuriranje spiska redova
+
+        if (header.type == MSG_QUEUE_LIST)
+        {
+            if (header.sequenceNumber != 0)
+                break;
+
+            if (header.payloadSize == 0)
+            {
+                printf(
+                    "Updated queue list received. Total queues: %zu\n",
+                    CollectQueues(
+                        context->manager,
+                        nullptr,
+                        0)
+                );
+
+                continue;
+            }
+
+            if (header.payloadSize != QUEUE_NAME_SIZE)
+                break;
+
+            char queueName[QUEUE_NAME_SIZE] = {};
+
+            if (!ReceivePayload(
+                context->socket,
+                &header,
+                queueName,
+                sizeof(queueName)))
+            {
+                break;
+            }
+
+            if (!IsValidQueueName(queueName))
+                break;
+
+            MessageQueue* queue =
+                GetExistingQueue(
+                    context->manager,
+                    queueName
+                );
+
+            if (queue == nullptr)
+            {
+                queue = GetOrCreateQueue(
+                    context->manager,
+                    queueName
+                );
+
+                if (queue == nullptr)
+                    break;
+
+                printf(
+                    "New peer queue synchronized: %s\n",
+                    queueName
+                );
+            }
+
+            continue;
+        }
+
         // DATA paket
 
         if (header.type == MSG_DATA)
@@ -106,9 +168,6 @@ DWORD WINAPI PeerReceiverThread(
 
                 break;
             }
-
-            // Prijemna nit ne salje ACK.
-            // Budi nit zaduzenu za slanje.
 
             SetEvent(context->sendEvent);
         }

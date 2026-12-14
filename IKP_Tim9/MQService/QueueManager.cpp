@@ -30,6 +30,8 @@ MessageQueue* GetOrCreateQueue(
         return nullptr;
     }
 
+    bool created = false;
+
     EnterCriticalSection(&manager->lock);
 
     MessageQueue* queue =
@@ -42,9 +44,16 @@ MessageQueue* GetOrCreateQueue(
             queueName,
             manager->memoryLimit
         );
+
+        created = queue != nullptr;
     }
 
     LeaveCriticalSection(&manager->lock);
+
+    if (created && manager->sendEvent != nullptr)
+    {
+        SetEvent(manager->sendEvent);
+    }
 
     return queue;
 }

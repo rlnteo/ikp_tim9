@@ -5,6 +5,47 @@
 #include <stdlib.h>
 #include <string.h>
 
+static bool SendUpdatedQueueList(
+    PeerContext* context,
+    MessageQueue** queues,
+    size_t count)
+{
+    for (size_t i = 0; i < count; i++)
+    {
+        ProtocolHeader header = {};
+
+        header.type = MSG_QUEUE_LIST;
+        header.payloadSize = QUEUE_NAME_SIZE;
+
+        if (!SendPeerPacket(
+            context,
+            &header,
+            queues[i]->name))
+        {
+            return false;
+        }
+    }
+
+    ProtocolHeader endHeader = {};
+
+    endHeader.type = MSG_QUEUE_LIST;
+
+    if (!SendPeerPacket(
+        context,
+        &endHeader,
+        nullptr))
+    {
+        return false;
+    }
+
+    printf(
+        "Updated queue list sent. Total queues: %zu\n",
+        count
+    );
+
+    return true;
+}
+
 DWORD WINAPI PeerSenderThread(
     LPVOID parameter)
 {
@@ -35,6 +76,8 @@ DWORD WINAPI PeerSenderThread(
         return 1;
     }
 
+    size_t lastAnnouncedCount = 0;
+
     while (InterlockedCompareExchange(
         &context->running, 0, 0) != 0)
     {
@@ -63,9 +106,27 @@ DWORD WINAPI PeerSenderThread(
                 capacity
             );
 
-            for (size_t i = 0;
-                i < count && i < capacity;
-                i++)
+            if (count > capacity)
+                count = capacity;
+
+            // Sinhronizacija novih redova
+
+            if (count != lastAnnouncedCount)
+            {
+                if (!SendUpdatedQueueList(
+                    context,
+                    queues,
+                    count))
+                {
+                    free(queues);
+                    break;
+                }
+
+                lastAnnouncedCount = count;
+                sentSomething = true;
+            }
+
+            for (size_t i = 0; i < count; i++)
             {
                 if (InterlockedCompareExchange(
                     &context->running, 0, 0) == 0)
@@ -145,9 +206,6 @@ DWORD WINAPI PeerSenderThread(
                     header.queueName,
                     queue->name
                 );
-
-                // Evidentiranje pokusaja slanja
-                // prije upisa na TCP soket.
 
                 if (!AdvanceOutgoingMessage(
                     queue,
