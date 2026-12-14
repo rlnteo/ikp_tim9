@@ -1,3 +1,4 @@
+
 #pragma once
 
 #include "../Common/SocketUtils.h"
@@ -9,5 +10,6 @@ SOCKET CreateListeningSocket();
 
 void RunClientServer(
     SOCKET listenSocket,
-    QueueManager* manager
+    QueueManager* manager,
+    HANDLE stopEvent
 );

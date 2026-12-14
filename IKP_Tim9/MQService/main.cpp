@@ -3,6 +3,26 @@
 #include "PeerConnection.h"
 #include <stdio.h>
 
+static HANDLE stopEvent = nullptr;
+
+// Obrada Ctrl + C.
+
+static BOOL WINAPI ConsoleHandler(DWORD signal)
+{
+    if (signal == CTRL_C_EVENT ||
+        signal == CTRL_BREAK_EVENT)
+    {
+        if (stopEvent != nullptr)
+        {
+            SetEvent(stopEvent);
+        }
+
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
 int main()
 {
     printf("Starting MQService...\n");
@@ -181,6 +201,47 @@ int main()
         return 1;
     }
 
+    // Zajednicki signal za zaustavljanje servisa.
+
+    stopEvent = CreateEvent(
+        nullptr,
+        TRUE,
+        FALSE,
+        nullptr
+    );
+
+    if (stopEvent == nullptr)
+    {
+        printf("Stop event creation failed.\n");
+
+        CloseHandle(manager.sendEvent);
+        closesocket(listenSocket);
+        ClearQueueManager(&manager);
+        CleanupSockets();
+
+        return 1;
+    }
+
+    reconnect.stopEvent = stopEvent;
+
+    // Registracija Ctrl + C handlera.
+
+    if (!SetConsoleCtrlHandler(
+        ConsoleHandler, TRUE))
+    {
+        printf("Console handler setup failed.\n");
+
+        CloseHandle(stopEvent);
+        stopEvent = nullptr;
+
+        CloseHandle(manager.sendEvent);
+        closesocket(listenSocket);
+        ClearQueueManager(&manager);
+        CleanupSockets();
+
+        return 1;
+    }
+
     HANDLE reconnectThread = CreateThread(
         nullptr,
         0,
@@ -192,6 +253,14 @@ int main()
 
     if (reconnectThread == nullptr)
     {
+        SetConsoleCtrlHandler(
+            ConsoleHandler, FALSE
+        );
+
+        // stopEvent ostaje validan do izlaska
+        // iz procesa zbog moguce aktivne
+        // ConsoleHandler niti.
+
         CloseHandle(manager.sendEvent);
         closesocket(listenSocket);
         ClearQueueManager(&manager);
@@ -202,21 +271,60 @@ int main()
 
     printf("Peer reconnection thread started.\n");
     printf("Local client server is ready.\n");
+    printf("Press Ctrl+C to stop MQService.\n");
+
+    // Lokalni server radi do zahtjeva za gasenje.
 
     RunClientServer(
         listenSocket,
-        &manager
+        &manager,
+        stopEvent
     );
+
+    printf("\nStopping MQService...\n");
+
+    // Signaliziranje zavrsetka peer komunikacije.
 
     InterlockedExchange(
         &reconnect.running, 0
     );
 
+    SetEvent(stopEvent);
     SetEvent(manager.sendEvent);
 
     closesocket(listenSocket);
 
-    // Graceful shutdown - naredni korak.
+    // Cekanje zavrsetka peer niti.
 
-    ExitProcess(0);
+    WaitForSingleObject(
+        reconnectThread,
+        INFINITE
+    );
+
+    CloseHandle(reconnectThread);
+
+    printf("All service threads stopped.\n");
+
+    // Oslobadjanje redova i poruka.
+
+    ClearQueueManager(&manager);
+
+    printf("Queue manager cleared.\n");
+
+    CloseHandle(manager.sendEvent);
+
+    SetConsoleCtrlHandler(
+        ConsoleHandler, FALSE
+    );
+
+    // Windows oslobadja stopEvent pri izlasku
+    // iz procesa. Ne zatvaramo ga ranije zbog
+    // moguce aktivne ConsoleHandler niti.
+
+    CleanupSockets();
+
+    printf("WinSock cleaned up.\n");
+    printf("MQService stopped successfully.\n");
+
+    return 0;
 }

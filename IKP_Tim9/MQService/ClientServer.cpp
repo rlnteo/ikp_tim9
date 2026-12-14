@@ -9,6 +9,8 @@ struct ClientContext
 {
     SOCKET socket;
     QueueManager* manager;
+    HANDLE thread;
+    ClientContext* next;
 };
 
 static DWORD WINAPI ClientThread(LPVOID parameter)
@@ -18,8 +20,6 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
 
     SOCKET client = context->socket;
     QueueManager* manager = context->manager;
-
-    free(context);
 
     MessageQueue* attachedQueue = nullptr;
 
@@ -82,12 +82,12 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                     break;
                 }
 
-                // Odvajanje procesa od reda
+                // Odvajanje procesa od reda.
 
                 if (nextRequest.type == MSG_DETACH)
                     break;
 
-                // Zahtjev za prijem poruke
+                // Zahtjev za prijem poruke.
 
                 if (nextRequest.type == MSG_RECEIVE)
                 {
@@ -143,7 +143,7 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                     continue;
                 }
 
-                // Potvrda prijema od lokalnog procesa
+                // Potvrda prijema lokalnog procesa.
 
                 if (nextRequest.type == MSG_PROCESS_ACK)
                 {
@@ -177,9 +177,6 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
 
                     if (acknowledged)
                     {
-                        // Budi nit za slanje ACK-a
-                        // prema drugom servisu.
-
                         if (manager->sendEvent != nullptr)
                         {
                             SetEvent(manager->sendEvent);
@@ -203,7 +200,7 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                     continue;
                 }
 
-                // Zahtjev za slanje poruke
+                // Zahtjev za slanje poruke.
 
                 if (nextRequest.type != MSG_SEND ||
                     nextRequest.sequenceNumber != 0 ||
@@ -226,7 +223,6 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
                     nextRequest.payloadSize))
                 {
                     free(payload);
-
                     break;
                 }
 
@@ -303,9 +299,84 @@ static DWORD WINAPI ClientThread(LPVOID parameter)
 
     shutdown(client, SD_BOTH);
 
-    closesocket(client);
+    // Soket i kontekst oslobadja glavna
+    // nit lokalnog servera.
 
     return 0;
+}
+
+// Oslobadjanje zavrsenih klijentskih niti.
+
+static void CleanupFinishedClients(
+    ClientContext** head)
+{
+    ClientContext** current = head;
+
+    while (*current != nullptr)
+    {
+        ClientContext* context = *current;
+
+        if (WaitForSingleObject(
+            context->thread,
+            0) == WAIT_OBJECT_0)
+        {
+            *current = context->next;
+
+            closesocket(context->socket);
+
+            CloseHandle(context->thread);
+
+            free(context);
+        }
+        else
+        {
+            current = &context->next;
+        }
+    }
+}
+
+// Zaustavljanje svih aktivnih klijenata.
+
+static void StopAllClients(
+    ClientContext** head)
+{
+    printf("Stopping local clients...\n");
+
+    ClientContext* current = *head;
+
+    // Prvo prekidamo komunikaciju svih klijenata.
+
+    while (current != nullptr)
+    {
+        shutdown(
+            current->socket,
+            SD_BOTH
+        );
+
+        current = current->next;
+    }
+
+    // Zatim cekamo zavrsetak svih niti.
+
+    while (*head != nullptr)
+    {
+        ClientContext* context = *head;
+
+        WaitForSingleObject(
+            context->thread,
+            INFINITE
+        );
+
+        closesocket(context->socket);
+
+        CloseHandle(context->thread);
+
+        *head = context->next;
+
+        free(context);
+    }
+
+    printf("All local client threads stopped.\n");
 }
 
 SOCKET CreateListeningSocket()
@@ -351,15 +422,60 @@ SOCKET CreateListeningSocket()
 
 void RunClientServer(
     SOCKET listenSocket,
-    QueueManager* manager)
+    QueueManager* manager,
+    HANDLE stopEvent)
 {
+    if (listenSocket == INVALID_SOCKET ||
+        manager == nullptr ||
+        stopEvent == nullptr)
+    {
+        return;
+    }
+
+    ClientContext* clients = nullptr;
+
     printf(
         "MQService listening on port %hu\n",
         SERVER_PORT
     );
 
-    while (true)
+    while (WaitForSingleObject(
+        stopEvent,
+        0) == WAIT_TIMEOUT)
     {
+        CleanupFinishedClients(&clients);
+
+        fd_set readSet;
+
+        FD_ZERO(&readSet);
+        FD_SET(listenSocket, &readSet);
+
+        timeval timeout = {};
+
+        timeout.tv_sec = 0;
+        timeout.tv_usec = 200000;
+
+        int ready = select(
+            0,
+            &readSet,
+            nullptr,
+            nullptr,
+            &timeout
+        );
+
+        if (ready == SOCKET_ERROR)
+            break;
+
+        if (ready == 0)
+            continue;
+
+        if (WaitForSingleObject(
+            stopEvent,
+            0) != WAIT_TIMEOUT)
+        {
+            break;
+        }
+
         SOCKET client = accept(
             listenSocket,
             nullptr,
@@ -370,21 +486,21 @@ void RunClientServer(
             break;
 
         ClientContext* context =
-            (ClientContext*)malloc(
+            (ClientContext*)calloc(
+                1,
                 sizeof(ClientContext)
             );
 
         if (context == nullptr)
         {
             closesocket(client);
-
             continue;
         }
 
         context->socket = client;
         context->manager = manager;
 
-        HANDLE thread = CreateThread(
+        context->thread = CreateThread(
             nullptr,
             0,
             ClientThread,
@@ -393,15 +509,22 @@ void RunClientServer(
             nullptr
         );
 
-        if (thread == nullptr)
+        if (context->thread == nullptr)
         {
-            free(context);
-
             closesocket(client);
+            free(context);
 
             continue;
         }
 
-        CloseHandle(thread);
+        context->next = clients;
+
+        clients = context;
     }
+
+    printf("Local server stopping...\n");
+
+    StopAllClients(&clients);
+
+    printf("Local server stopped.\n");
 }
