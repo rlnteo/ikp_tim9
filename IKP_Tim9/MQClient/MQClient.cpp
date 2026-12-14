@@ -1,36 +1,202 @@
+
 #include "MQClient.h"
 #include "../Common/ProtocolIO.h"
 #include <string.h>
 
 static SOCKET clientSocket = INVALID_SOCKET;
-
 static bool socketsInitialized = false;
 
-static char connectedQueue[
-    PROTOCOL_QUEUE_NAME_SIZE
-] = {};
+static char connectedQueue[PROTOCOL_QUEUE_NAME_SIZE] = {};
 
-    bool Connect(char* queueName)
+static volatile LONG running = 0;
+
+static HANDLE receiverThread = nullptr;
+static HANDLE responseEvent = nullptr;
+static HANDLE stopEvent = nullptr;
+
+static SRWLOCK stateLock = SRWLOCK_INIT;
+static SRWLOCK apiLock = SRWLOCK_INIT;
+
+static ProtocolHeader lastResponse = {};
+
+static unsigned char incomingBuffer[PROTOCOL_MAX_PAYLOAD];
+
+static uint32_t incomingSize = 0;
+static uint32_t incomingSequence = 0;
+static bool messageReady = false;
+
+static void StopConnection()
+{
+    InterlockedExchange(&running, 0);
+
+    if (stopEvent != nullptr)
+        SetEvent(stopEvent);
+
+    if (responseEvent != nullptr)
+        SetEvent(responseEvent);
+}
+
+static DWORD WINAPI ReceiverThread(LPVOID)
+{
+    while (InterlockedCompareExchange(
+        &running, 0, 0) != 0)
     {
-        if (clientSocket != INVALID_SOCKET)
-            return false;
+        ProtocolHeader header = {};
 
-        if (queueName == nullptr)
-            return false;
+        if (!ReceiveHeader(clientSocket, &header))
+            break;
 
-        size_t nameLength = strnlen_s(
-            queueName,
-            PROTOCOL_QUEUE_NAME_SIZE
-        );
-
-        if (nameLength == 0 ||
-            nameLength >= PROTOCOL_QUEUE_NAME_SIZE)
+        if (strcmp(
+            header.queueName,
+            connectedQueue) != 0)
         {
-            return false;
+            break;
         }
 
+        if (header.type == MSG_DELIVER)
+        {
+            if (header.sequenceNumber == 0 ||
+                header.payloadSize == 0 ||
+                header.payloadSize > PROTOCOL_MAX_PAYLOAD)
+            {
+                break;
+            }
+
+            AcquireSRWLockExclusive(&stateLock);
+
+            if (messageReady)
+            {
+                ReleaseSRWLockExclusive(&stateLock);
+                break;
+            }
+
+            bool received = ReceivePayload(
+                clientSocket,
+                &header,
+                incomingBuffer,
+                sizeof(incomingBuffer)
+            );
+
+            if (received)
+            {
+                incomingSize = header.payloadSize;
+                incomingSequence = header.sequenceNumber;
+                messageReady = true;
+            }
+
+            ReleaseSRWLockExclusive(&stateLock);
+
+            if (!received)
+                break;
+        }
+        else if (
+            header.type == MSG_SEND_OK ||
+            header.type == MSG_SEND_ERROR ||
+            header.type == MSG_PROCESS_ACK_OK ||
+            header.type == MSG_PROCESS_ACK_ERROR)
+        {
+            if (header.payloadSize != 0)
+                break;
+
+            AcquireSRWLockExclusive(&stateLock);
+
+            lastResponse = header;
+
+            ReleaseSRWLockExclusive(&stateLock);
+
+            SetEvent(responseEvent);
+        }
+        else
+        {
+            break;
+        }
+    }
+
+    StopConnection();
+
+    return 0;
+}
+
+static void DisconnectInternal()
+{
+    StopConnection();
+
+    if (clientSocket != INVALID_SOCKET)
+    {
+        shutdown(clientSocket, SD_BOTH);
+        closesocket(clientSocket);
+    }
+
+    if (receiverThread != nullptr)
+    {
+        WaitForSingleObject(
+            receiverThread, INFINITE);
+
+        CloseHandle(receiverThread);
+        receiverThread = nullptr;
+    }
+
+    clientSocket = INVALID_SOCKET;
+
+    if (responseEvent != nullptr)
+    {
+        CloseHandle(responseEvent);
+        responseEvent = nullptr;
+    }
+
+    if (stopEvent != nullptr)
+    {
+        CloseHandle(stopEvent);
+        stopEvent = nullptr;
+    }
+
+    AcquireSRWLockExclusive(&stateLock);
+
+    incomingSize = 0;
+    incomingSequence = 0;
+    messageReady = false;
+    lastResponse = {};
+
+    ReleaseSRWLockExclusive(&stateLock);
+
+    memset(connectedQueue, 0, sizeof(connectedQueue));
+
+    if (socketsInitialized)
+    {
+        CleanupSockets();
+        socketsInitialized = false;
+    }
+}
+
+bool Connect(char* queueName)
+{
+    AcquireSRWLockExclusive(&apiLock);
+
+    if (clientSocket != INVALID_SOCKET ||
+        queueName == nullptr)
+    {
+        ReleaseSRWLockExclusive(&apiLock);
+        return false;
+    }
+
+    size_t length = strnlen_s(
+        queueName,
+        PROTOCOL_QUEUE_NAME_SIZE
+    );
+
+    if (length == 0 ||
+        length >= PROTOCOL_QUEUE_NAME_SIZE)
+    {
+        ReleaseSRWLockExclusive(&apiLock);
+        return false;
+    }
+
+    bool success = false;
+
+    do
+    {
         if (!InitializeSockets())
-            return false;
+            break;
 
         socketsInitialized = true;
 
@@ -41,36 +207,25 @@ static char connectedQueue[
         );
 
         if (clientSocket == INVALID_SOCKET)
-        {
-            Disconnect();
-            return false;
-        }
+            break;
 
-        sockaddr_in serverAddress = {};
+        sockaddr_in address = {};
 
-        serverAddress.sin_family = AF_INET;
-
-        serverAddress.sin_port =
-            htons(LOCAL_SERVICE_PORT);
-
-        serverAddress.sin_addr.s_addr =
-            htonl(INADDR_LOOPBACK);
+        address.sin_family = AF_INET;
+        address.sin_port = htons(LOCAL_SERVICE_PORT);
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
         if (connect(
             clientSocket,
-            (sockaddr*)&serverAddress,
-            sizeof(serverAddress)
-        ) == SOCKET_ERROR)
+            (sockaddr*)&address,
+            sizeof(address)) == SOCKET_ERROR)
         {
-            Disconnect();
-            return false;
+            break;
         }
 
         ProtocolHeader request = {};
 
         request.type = MSG_ATTACH;
-        request.sequenceNumber = 0;
-        request.payloadSize = 0;
 
         strcpy_s(request.queueName, queueName);
 
@@ -79,251 +234,230 @@ static char connectedQueue[
             &request,
             nullptr))
         {
-            Disconnect();
-            return false;
+            break;
         }
 
         ProtocolHeader response = {};
 
-        if (!ReceiveHeader(
-            clientSocket,
-            &response))
-        {
-            Disconnect();
-            return false;
-        }
+        if (!ReceiveHeader(clientSocket, &response))
+            break;
 
         if (response.type != MSG_ATTACH_OK ||
             response.payloadSize != 0 ||
             response.sequenceNumber != 0 ||
             strcmp(response.queueName, queueName) != 0)
         {
-            Disconnect();
-            return false;
+            break;
         }
 
         strcpy_s(connectedQueue, queueName);
 
-        return true;
-    }
+        responseEvent = CreateEvent(
+            nullptr, FALSE, FALSE, nullptr);
 
-    void Disconnect()
-    {
-        if (clientSocket != INVALID_SOCKET)
+        stopEvent = CreateEvent(
+            nullptr, TRUE, FALSE, nullptr);
+
+        if (responseEvent == nullptr ||
+            stopEvent == nullptr)
         {
-            shutdown(clientSocket, SD_BOTH);
-
-            closesocket(clientSocket);
-
-            clientSocket = INVALID_SOCKET;
+            break;
         }
 
-        memset(
-            connectedQueue,
+        InterlockedExchange(&running, 1);
+
+        receiverThread = CreateThread(
+            nullptr,
             0,
-            sizeof(connectedQueue)
+            ReceiverThread,
+            nullptr,
+            0,
+            nullptr
         );
 
-        if (socketsInitialized)
-        {
-            CleanupSockets();
+        if (receiverThread == nullptr)
+            break;
 
-            socketsInitialized = false;
-        }
-    }
+        success = true;
 
-    bool SendMessage(
-        const void* data,
-        uint32_t size)
+    } while (false);
+
+    if (!success)
+        DisconnectInternal();
+
+    ReleaseSRWLockExclusive(&apiLock);
+
+    return success;
+}
+
+void Disconnect()
+{
+    AcquireSRWLockExclusive(&apiLock);
+
+    DisconnectInternal();
+
+    ReleaseSRWLockExclusive(&apiLock);
+}
+
+static bool WaitForResponse(
+    ProtocolHeader* response)
+{
+    HANDLE events[2] =
     {
-        if (clientSocket == INVALID_SOCKET)
-            return false;
+        stopEvent,
+        responseEvent
+    };
 
-        if (data == nullptr ||
-            size == 0 ||
-            size > PROTOCOL_MAX_PAYLOAD)
-        {
-            return false;
-        }
+    DWORD result = WaitForMultipleObjects(
+        2,
+        events,
+        FALSE,
+        30000
+    );
 
-        ProtocolHeader request = {};
+    if (result != WAIT_OBJECT_0 + 1)
+        return false;
 
-        request.type = MSG_SEND;
-        request.sequenceNumber = 0;
-        request.payloadSize = size;
-
-        strcpy_s(
-            request.queueName,
-            connectedQueue
-        );
-
-        if (!SendPacket(
-            clientSocket,
-            &request,
-            data))
-        {
-            Disconnect();
-            return false;
-        }
-
-        ProtocolHeader response = {};
-
-        if (!ReceiveHeader(
-            clientSocket,
-            &response))
-        {
-            Disconnect();
-            return false;
-        }
-
-        if (response.payloadSize != 0 ||
-            strcmp(
-                response.queueName,
-                connectedQueue) != 0)
-        {
-            Disconnect();
-            return false;
-        }
-
-        if (response.type == MSG_SEND_ERROR)
-            return false;
-
-        if (response.type != MSG_SEND_OK ||
-            response.sequenceNumber == 0)
-        {
-            Disconnect();
-            return false;
-        }
-
-        return true;
-    }
-
-    bool ReceiveMessage(
-        void* buffer,
-        uint32_t bufferCapacity,
-        uint32_t* messageSize)
+    if (InterlockedCompareExchange(
+        &running, 0, 0) == 0)
     {
-        if (messageSize != nullptr)
-            *messageSize = 0;
-
-        if (clientSocket == INVALID_SOCKET ||
-            buffer == nullptr ||
-            bufferCapacity == 0 ||
-            messageSize == nullptr)
-        {
-            return false;
-        }
-
-        ProtocolHeader request = {};
-
-        request.type = MSG_RECEIVE;
-        request.sequenceNumber = 0;
-        request.payloadSize = 0;
-
-        strcpy_s(
-            request.queueName,
-            connectedQueue
-        );
-
-        if (!SendPacket(
-            clientSocket,
-            &request,
-            nullptr))
-        {
-            Disconnect();
-            return false;
-        }
-
-        ProtocolHeader response = {};
-
-        if (!ReceiveHeader(
-            clientSocket,
-            &response))
-        {
-            Disconnect();
-            return false;
-        }
-
-        if (strcmp(
-            response.queueName,
-            connectedQueue) != 0)
-        {
-            Disconnect();
-            return false;
-        }
-
-        if (response.type == MSG_RECEIVE_EMPTY &&
-            response.payloadSize == 0 &&
-            response.sequenceNumber == 0)
-        {
-            return false;
-        }
-
-        if (response.type != MSG_DELIVER ||
-            response.sequenceNumber == 0 ||
-            response.payloadSize == 0 ||
-            response.payloadSize > bufferCapacity)
-        {
-            Disconnect();
-            return false;
-        }
-
-        if (!ReceivePayload(
-            clientSocket,
-            &response,
-            buffer,
-            bufferCapacity))
-        {
-            Disconnect();
-            return false;
-        }
-
-        ProtocolHeader ack = {};
-
-        ack.type = MSG_PROCESS_ACK;
-
-        ack.sequenceNumber =
-            response.sequenceNumber;
-
-        ack.payloadSize = 0;
-
-        strcpy_s(
-            ack.queueName,
-            connectedQueue
-        );
-
-        if (!SendPacket(
-            clientSocket,
-            &ack,
-            nullptr))
-        {
-            Disconnect();
-            return false;
-        }
-
-        ProtocolHeader ackResponse = {};
-
-        if (!ReceiveHeader(
-            clientSocket,
-            &ackResponse))
-        {
-            Disconnect();
-            return false;
-        }
-
-        if (ackResponse.type != MSG_PROCESS_ACK_OK ||
-            ackResponse.sequenceNumber !=
-            response.sequenceNumber ||
-            ackResponse.payloadSize != 0 ||
-            strcmp(
-                ackResponse.queueName,
-                connectedQueue) != 0)
-        {
-            Disconnect();
-            return false;
-        }
-
-        *messageSize = response.payloadSize;
-
-        return true;
+        return false;
     }
+
+    AcquireSRWLockShared(&stateLock);
+
+    *response = lastResponse;
+
+    ReleaseSRWLockShared(&stateLock);
+
+    return true;
+}
+
+bool SendMessage(
+    const void* data,
+    uint32_t size)
+{
+    AcquireSRWLockExclusive(&apiLock);
+
+    if (InterlockedCompareExchange(
+        &running, 0, 0) == 0 ||
+        data == nullptr ||
+        size == 0 ||
+        size > PROTOCOL_MAX_PAYLOAD)
+    {
+        ReleaseSRWLockExclusive(&apiLock);
+        return false;
+    }
+
+    ProtocolHeader request = {};
+
+    request.type = MSG_SEND;
+    request.payloadSize = size;
+
+    strcpy_s(request.queueName, connectedQueue);
+
+    ResetEvent(responseEvent);
+
+    ProtocolHeader response = {};
+
+    bool success =
+        SendPacket(clientSocket, &request, data) &&
+        WaitForResponse(&response);
+
+    if (!success)
+    {
+        DisconnectInternal();
+    }
+    else if (response.type == MSG_SEND_ERROR)
+    {
+        success = false;
+    }
+    else if (response.type != MSG_SEND_OK ||
+        response.sequenceNumber == 0)
+    {
+        success = false;
+        DisconnectInternal();
+    }
+
+    ReleaseSRWLockExclusive(&apiLock);
+
+    return success;
+}
+
+bool ReceiveMessage(
+    void* buffer,
+    uint32_t bufferCapacity,
+    uint32_t* messageSize)
+{
+    if (messageSize != nullptr)
+        *messageSize = 0;
+
+    if (buffer == nullptr ||
+        bufferCapacity == 0 ||
+        messageSize == nullptr)
+    {
+        return false;
+    }
+
+    AcquireSRWLockExclusive(&apiLock);
+
+    if (InterlockedCompareExchange(
+        &running, 0, 0) == 0)
+    {
+        ReleaseSRWLockExclusive(&apiLock);
+        return false;
+    }
+
+    AcquireSRWLockExclusive(&stateLock);
+
+    if (!messageReady ||
+        incomingSize > bufferCapacity)
+    {
+        ReleaseSRWLockExclusive(&stateLock);
+        ReleaseSRWLockExclusive(&apiLock);
+        return false;
+    }
+
+    uint32_t size = incomingSize;
+    uint32_t sequence = incomingSequence;
+
+    memcpy(buffer, incomingBuffer, size);
+
+    messageReady = false;
+    incomingSize = 0;
+    incomingSequence = 0;
+
+    ReleaseSRWLockExclusive(&stateLock);
+
+    ProtocolHeader ack = {};
+
+    ack.type = MSG_PROCESS_ACK;
+    ack.sequenceNumber = sequence;
+
+    strcpy_s(ack.queueName, connectedQueue);
+
+    ResetEvent(responseEvent);
+
+    ProtocolHeader response = {};
+
+    bool success =
+        SendPacket(clientSocket, &ack, nullptr) &&
+        WaitForResponse(&response);
+
+    if (!success ||
+        response.type != MSG_PROCESS_ACK_OK ||
+        response.sequenceNumber != sequence)
+    {
+        DisconnectInternal();
+
+        ReleaseSRWLockExclusive(&apiLock);
+
+        return false;
+    }
+
+    *messageSize = size;
+
+    ReleaseSRWLockExclusive(&apiLock);
+
+    return true;
+}
