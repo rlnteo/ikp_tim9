@@ -8,8 +8,7 @@ bool IsValidQueueName(const char* name)
         return false;
 
     size_t length = strnlen_s(
-        name,
-        QUEUE_NAME_SIZE
+        name, QUEUE_NAME_SIZE
     );
 
     return length > 0 &&
@@ -19,8 +18,7 @@ bool IsValidQueueName(const char* name)
 bool InitQueue(
     MessageQueue* queue,
     const char* name,
-    size_t memoryLimit
-)
+    size_t memoryLimit)
 {
     if (queue == nullptr ||
         !IsValidQueueName(name) ||
@@ -48,9 +46,7 @@ bool InitQueue(
     queue->lastPeerAckSent = 0;
 
     queue->nextToSend = nullptr;
-
     queue->memoryLimit = memoryLimit;
-
     queue->processAttached = false;
 
     InitializeCriticalSection(&queue->lock);
@@ -60,8 +56,7 @@ bool InitQueue(
 
 bool IsQueueFull(
     const MessageQueue* queue,
-    uint32_t size
-)
+    uint32_t size)
 {
     if (queue == nullptr)
         return true;
