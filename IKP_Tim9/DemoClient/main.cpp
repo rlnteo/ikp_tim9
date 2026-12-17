@@ -2,9 +2,16 @@
 #include "../MQClient/MQClient.h"
 #include <stdio.h>
 #include <string.h>
+#ifdef _DEBUG
+#include <crtdbg.h>
+#endif
 
 int main()
 {
+#ifdef _DEBUG
+    _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF |
+        _CRTDBG_LEAK_CHECK_DF);
+#endif
     char queueName[32] = {};
 
     printf("Enter queue name: ");

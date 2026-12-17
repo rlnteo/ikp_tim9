@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <chrono>
+#ifdef _DEBUG
+#include <crtdbg.h>
+#endif
 
 constexpr uint32_t MAX_PAYLOAD = 100 * 1024;
 
@@ -231,6 +234,10 @@ bool RunReceiver(uint32_t count, uint32_t size)
 
 int main()
 {
+#ifdef _DEBUG
+    _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF |
+        _CRTDBG_LEAK_CHECK_DF);
+#endif
     char queueName[32] = {};
     int mode = 0;
     int test = 0;

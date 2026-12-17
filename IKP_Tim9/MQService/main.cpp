@@ -2,6 +2,9 @@
 #include "ClientServer.h"
 #include "PeerConnection.h"
 #include <stdio.h>
+#ifdef _DEBUG
+#include <crtdbg.h>
+#endif
 
 static HANDLE stopEvent = nullptr;
 
@@ -50,6 +53,10 @@ static void CleanupStopEvent()
 
 int main()
 {
+#ifdef _DEBUG
+    _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF |
+        _CRTDBG_LEAK_CHECK_DF);
+#endif
     printf("Starting MQService...\n");
 
     unsigned int memoryMB = 0;
