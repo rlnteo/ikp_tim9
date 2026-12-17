@@ -237,6 +237,9 @@ int main()
 #ifdef _DEBUG
     _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF |
         _CRTDBG_LEAK_CHECK_DF);
+
+    _CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_WARN, _CRTDBG_FILE_STDERR);
 #endif
     char queueName[32] = {};
     int mode = 0;
